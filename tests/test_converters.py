@@ -90,10 +90,12 @@ def test_registry_rejects_unknown_type(repo_root):
         get_converter("bogus", {"type": "nope"}, repo_root)
 
 
-def test_asciinet_converter_reports_missing_checkpoint(repo_root):
+def test_asciinet_converter_reports_missing_checkpoint(tmp_path):
     from asciigpt.converters.asciinet import AsciiNetConverter
 
-    converter = AsciiNetConverter("missing", {"type": "asciinet", "checkpoint": "data/checkpoints/nope.pt"}, repo_root)
+    converter = AsciiNetConverter(
+        "missing", {"type": "asciinet", "checkpoint": "data/checkpoints/nope.pt"}, tmp_path
+    )
     available, reason = converter.available()
     assert not available
     assert "checkpoint not found" in reason

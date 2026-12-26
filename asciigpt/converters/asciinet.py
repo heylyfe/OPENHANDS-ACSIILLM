@@ -58,14 +58,14 @@ class AsciiNetConverter(Converter):
         self._converter = None
 
     def available(self) -> tuple[bool, str]:
+        if self.checkpoint and not Path(self.checkpoint).exists():
+            return False, f"checkpoint not found: {self.checkpoint}"
         if not (self.repo_path / "asciiart" / "neural.py").exists():
             return False, (
                 f"upstream AsciiNet code not found at {self.repo_path}; "
                 "run scripts/setup_asciinet.sh (pins commit "
                 f"{PINNED_COMMIT[:7]})"
             )
-        if self.checkpoint and not Path(self.checkpoint).exists():
-            return False, f"checkpoint not found: {self.checkpoint}"
         return True, "released weights" if not self.checkpoint else f"checkpoint {Path(self.checkpoint).name}"
 
     def _load(self):
