@@ -79,6 +79,21 @@ def test_force_regenerates(pipeline_config):
     assert len(candidates) == 4  # staging is append-only; validation dedupes by id
 
 
+def test_validate_uses_latest_regenerated_candidate(pipeline_config):
+    """A forced regeneration must replace the stale candidate during validation."""
+    generate(pipeline_config, allow_vlm=False)
+    captions = pipeline_config.path("paths.sources") / "captions.jsonl"
+    captions.write_text(
+        '{"id": "object_gradient", "caption": "A regenerated caption describing a smooth grey gradient with one bright soft blob in the upper middle of the frame."}\n'
+    )
+    generate(pipeline_config, allow_vlm=False, force=True)
+    validation = validate_candidates(pipeline_config)
+    assert validation["accepted"] == 2
+    accepted = list(read_jsonl(pipeline_config.path("paths.dataset") / "accepted.jsonl"))
+    row = next(r for r in accepted if r["category"] == "general_object")
+    assert row["caption"].startswith("A regenerated caption")
+
+
 def test_export_drops_malformed_rows(pipeline_config, tmp_path):
     accepted = tmp_path / "accepted.jsonl"
     accepted.write_text(

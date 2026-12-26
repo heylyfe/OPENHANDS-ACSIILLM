@@ -39,14 +39,19 @@ def validate_candidates(
     rejected: list[dict[str, Any]] = []
     reason_counter: Counter[str] = Counter()
     per_category: Counter[str] = Counter()
-    seen_ids: set[str] = set()
 
+    # Staging is append-only, so a forced regeneration adds a newer candidate
+    # under the same example id. Keep the last one: validating the stale first
+    # copy silently threw away the regenerated caption and artwork.
+    latest: dict[str, dict[str, Any]] = {}
     for candidate in read_jsonl(candidates_path):
+        example_id = (candidate.get("example") or {}).get("id")
+        if example_id:
+            latest[example_id] = candidate
+
+    for candidate in latest.values():
         record = candidate.get("example") or {}
         example_id = record.get("id")
-        if not example_id or example_id in seen_ids:
-            continue
-        seen_ids.add(example_id)
         item = manifest.get(candidate.get("source_item_id", ""))
         if item is None:
             rejected.append(
