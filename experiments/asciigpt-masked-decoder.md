@@ -1625,3 +1625,552 @@ fully match the target yet.
 - **Both modes:** generated grids still look like glyph noise, not drawings. Keep reporting
   ink precision/recall and blank accuracy alongside blank collapse checks; do not tune on
   the held-out splits.
+
+## Follow-up round 2 (runs 012-013): converter-style sparse targets, glyph cap and losses
+
+### 1. What changed in this round
+
+- **New sparse converter-style targets.** `scripts/import_converter_targets.py` rendered
+  1,728 new rows from images the project already has, with the held-out face category
+  settings (`asciinet_face`, face-aware crop, aspect 0.8, 128 columns, classic_ascii) for
+  face rows and the matching category settings for object rows:
+  - 1,669 derived converter targets from the existing Pickapic portrait image rows
+    (`research_only`, re-rendered from the same source JPEG already in the clean pool);
+  - 41 derived converter targets from rights-clear (public domain / CC) local face images
+    that are NOT in the held-out split and had no accepted converter row yet;
+  - 18 derived converter targets from rights-clear local general_object images.
+  - **New rows: 1,728 derived converter targets, 0 new real human ASCII art rows.** No new
+    images were downloaded and no human artwork was added; every new row is derived from
+    art already in the project. Held-out split files were only read to exclude their ids,
+    and no held-out row or old checkpoint was removed or changed.
+- **Ink-density buckets before and after (all image rows in `accepted.jsonl`):**
+
+  | stage | rows | 0-10% | 10-25% | 25-50% | >50% |
+  |---|---|---|---|---|---|
+  | before (runs 010/011 pool) | 3,903 | 0 | 9 | 46 | 3,848 |
+  | after adding derived targets | 5,631 | 14 | 152 | 884 | 4,581 |
+  | clean training rows after held-out drop (15 rows) | 5,616 | 11 | 133 | 793 | 4,117 |
+
+  Mean target ink density on clean training rows fell from 0.8964 (run 010) to 0.7650.
+  Balanced draws after the change (1,536 draws/epoch, max 4 repeats per row): 0-10% 44,
+  10-25% 532, 25-50% 653, >50% 307. Sparse buckets now hold 37.5% of each epoch (was
+  10.2%), and the previously empty 0-10% bucket is populated. The 0-10% bucket still has
+  only 11 unique rows, so its 4x repeat cap limits it to 44 draws per epoch.
+- **Glyph-noise changes (optional flags, off by default; old checkpoints still load):**
+  - `--glyph-cap N` caps decoded cells to space plus the top N non-blank glyph types by
+    training-target frequency (image run used N=12 glyph types, text run used N=16; the
+    exact list is stored in `allowed_glyphs` in the checkpoint config). The cap applies to
+    all decode modes
+    (sample, argmax, confidence) in `generate` and in held-out evaluation.
+  - `--continuity-weight` adds a local stroke-continuity loss on horizontal and vertical
+    neighbour pairs: it matches the predicted probability that both cells are inked with
+    the target both-inked state, and both-blank with target both-blank. Used 0.3 in both
+    runs.
+  - `--glyph-class-weight` adds a glyph ink-weight class cross-entropy (blank / light /
+    medium / heavy), so punctuation glyphs must match the target cell's visual weight.
+    Used 0.2 in both runs.
+  - Tests: 5 new tests in `tests/test_glyph_and_continuity.py` cover continuity loss,
+    glyph-class loss, glyph-cap selection, decode masking and old-config loading; 176 tests
+    pass in total. Code change is commit `d19ce2f`.
+
+### 2. Run 012 (image, masked_v4) config and history
+
+| item | value |
+|---|---|
+| run | 012 image masked_v4 (`data/checkpoints/asciigpt_masked_v4_image_001.pt`) |
+| rows | 5,616 clean image+caption rows (5,054 train / 562 val); 15 held-out face rows dropped as before |
+| grid / model | 48x24; D128, 3 layers, 4 heads, FF256, patch 3/64/window 1, local radius 1, attentive caption, PAD token, matched image preprocessing; 1,277,282 params |
+| losses | structure 0.1, blank class 0.5, blank penalty 0.05, ink amount 0.5, contour 0.3 (blur 5), continuity 0.3, glyph class 0.2, glyph cap 12 |
+| sampling | balanced density buckets, 1,536 draws/epoch, max 4 repeats per row, weights 0.30/0.25/0.25/0.20 |
+| optimisation | bs32, lr 0.003 cosine wd 0.01, seed 1337, 8 epochs, early stopping patience 3 (not triggered), best epoch 7 by val loss 3.1058; elapsed 1,537s (~25.6 min) CPU |
+
+Epoch history (val loss / val char / val non-space / val ink gap / val pad):
+
+| epoch | val_loss | val_char | val_ink | val_ink_gap | val_pad | seconds |
+|---|---|---|---|---|---|---|
+| 1 | 3.6471 | 0.1691 | 0.0819 | 0.2088 | 0.3479 | 170.20 |
+| 2 | 3.4852 | 0.2227 | 0.0854 | 0.2319 | 0.1787 | 173.46 |
+| 3 | 3.2841 | 0.2225 | 0.1420 | 0.1879 | 0.3302 | 203.25 |
+| 4 | 3.2013 | 0.2440 | 0.1738 | 0.1932 | 0.2113 | 243.84 |
+| 5 | 3.1515 | 0.2435 | 0.1672 | 0.1829 | 0.1938 | 179.23 |
+| 6 | 3.2157 | 0.2485 | 0.1930 | 0.1832 | 0.1414 | 200.18 |
+| 7 | 3.1058 | 0.2490 | 0.2183 | 0.1790 | 0.1573 | 180.46 |
+| 8 | 3.1318 | 0.2609 | 0.1927 | 0.1852 | 0.1927 | 186.64 |
+
+Validation loss here includes the new continuity and glyph-class terms and a different val
+split (more converter-style rows), so it is not directly comparable to run 010's val loss.
+
+### 3. Portrait held-out before/after (runs 006, 008, 010, 012)
+
+Same recorded 50-portrait split and same targets as earlier tables. Generated/target ink
+is average ink cells per 1,152-cell grid. The blank-collapse check passes for run 012 in
+both modes (ink F1 > 0.35), although blank accuracy is high and should be watched.
+
+| model | rows | char acc | non-space acc | ink F1 | blank acc | gen/target ink |
+|---|---|---|---|---|---|---|
+| masked_clean (run 006), sample | 50 | 0.4870 | 0.2115 | 0.5477 | 0.6639 | 517.4 / 456.7 (1.13x) |
+| masked_v2 (run 008), sample | 50 | 0.0459 | 0.0167 | 0.5483 | 0.0657 | 1,080.4 / 456.7 (2.37x) |
+| masked_v3 (run 010), sample | 50 | 0.3311 | 0.1392 | 0.5554 | 0.4608 | 711.7 / 456.7 (1.56x) |
+| **masked_v4 (run 012), sample** | 50 | **0.5386** | **0.1860** | **0.5564** | **0.7614** | **423.4 / 456.7 (0.93x)** |
+| masked_v3 (run 010), argmax | 50 | 0.4178 | 0.1710 | 0.4938 | 0.5770 | 565.7 / 456.7 (1.24x) |
+| **masked_v4 (run 012), argmax** | 50 | **0.6012** | **0.2277** | **0.5109** | **0.8346** | **344.5 / 456.7 (0.75x)** |
+| masked_clean (run 006), sample, unseen 35 | 35 | 0.4647 | 0.2016 | 0.5309 | 0.6296 | 543.1 / 452.3 (1.20x) |
+| masked_v3 (run 010), sample, unseen 35 | 35 | 0.3305 | 0.1295 | 0.5428 | 0.4589 | 701.4 / 452.3 (1.55x) |
+| **masked_v4 (run 012), sample, unseen 35** | 35 | **0.5283** | **0.1806** | **0.5497** | **0.7443** | **438.5 / 452.3 (0.97x)** |
+| **masked_v4 (run 012), argmax, unseen 35** | 35 | **0.5892** | **0.2189** | **0.5056** | **0.8185** | **358.1 / 452.3 (0.79x)** |
+
+- **Ink amount now nearly matches in sample mode.** Run 012 draws 423.4 ink cells vs
+  456.7 target (0.93x; run 010 was 1.56x, run 008 2.37x). Mean per-sample absolute ink
+  gap is 169.5 cells of 1,152 (run 010: 291.3). Argmax under-draws (344.5, 0.75x; mean gap
+  216.7 cells).
+- **Char and ink F1 moved.** Sample char acc 0.3311 -> 0.5386 (above old run 006's
+  0.4870, best on this split so far), non-space 0.1392 -> 0.1860 (still below run 006's
+  0.2115), ink F1 0.5554 -> 0.5564 (best so far), blank acc 0.4608 -> 0.7614. The high
+  blank acc means part of the char-acc gain comes from predicting more blank/PAD cells;
+  the ink F1 gain is small. On the unseen 35, sample char 0.5283, non-space 0.1806, ink F1
+  0.5497, ink 438.5 vs 452.3 (0.97x).
+- **Blank check:** passes overall and unseen in both modes (ink F1 0.5564 sample /
+  0.5109 argmax, both above the 0.35 floor). But sample blank acc 0.7614 and argmax blank
+  acc 0.8346 are above the 0.70 warning level, so monitor this in the next round.
+
+### 4. Twelve actual held-out samples (6 portrait + 6 line-art, same sample decode)
+
+Rows are the first six in sorted held-out id order for each split, sample decode
+temperature 0.9 / top-k 20 / seed 1337, not cherry-picked. Raw files stay gitignored
+under `data/reports/asciigpt/heldout-eval-v4-portrait/masked_v4_samples/` and
+`data/reports/asciigpt/heldout-eval-v4-lineart/lineart_v4_samples/`.
+
+#### Portrait mode - 6 generated held-out samples (run 012, masked_v4, sample decode, glyph cap 12)
+
+**1. `portrait_19th_century_portrait_miniature_of_sitti`**
+Caption: A framed miniature portrait painting of a seated woman in a pale blue and white gown, displayed inside an ornate gilded frame on a grey museum wall with a small scale bar beside it.
+
+```text
+            -    .    @        @      :  :  .
+`               .         -       -
+            @@      :     ``-        -
+ -          =  :   `   ; @         -
+       - -            :@:    :            . :
+  @   @@-`   @   ::@@@=` @@`@=
+        .        @@:-@; -=:-: @`
+-    :        -  @   `.-%  @*.@  @        -
+    -   -      @ @@@;   :` @:`@@-         `
+       -      @  @ @:# +@ -?;@`              .
+; =- ` = :@;  -  :```:?:- @ @`-:`      :  @
+ @ :   @ @    @ @ + @`@`  ``+ - -.@:;--  `
+ @  =   @  :  `@:` # ``` % ````@:::    ` .     *
+             ?: :.   ` `# @:?@:@: @` : `.`  @ `
+ ::-::      `  @` @+` ``   `@ @.`.@.@  :  @@@@@
+..  ::=          `:` :` ? : ::?-*:@ `@@@@  `@@@:
+;@   -   * ;;  ` %?* :;:*  :  @:;@:@=`@-@%@@@@=.
+   : =     =    :+ -  *? #  @:+@@@`@.@`;@:@ . @@
+    `- :       - `  `* : % ?@`:@+@ =#-?@@ @@@@@@
+   ?   .    ::`:  -%` `::``-  ; : ;:@@ @ @@.- @@
+     *      @    # #: #?% @?:`   :@@ *:: -  @  .
+      ` -: `  :`` : ` ;.@   *    =: -  :@@   @=@
+      `       @  - *`? : `` :    `` ;- .@@@;@
+     ? : `   @. -+ @ @@ .@@  @ `:: `@  : @:@- .@
+```
+
+**2. `portrait_Ada_Lovelace_portrait_jpg`**
+Caption: A painted portrait of a seated young woman with dark hair parted in the middle, wearing a dark dress with lace at the sleeves and a light shawl, shown from the waist up and turned slightly to her right against a plain dark background.
+
+```text
+            :=
+   =                      =       =
+                     :   .   :
+                                .          ?@
+ ;         -        .  -   `   .    @ :  -*
+                             -  ` @ .@  @ @  :
+        @            @@      @@ @@  @ @  .
+            @ `     `  : .  = : ?@@@@:@ ``@`@@@@
+         =  @.@@  @;  ` @@ :@ @ :@@@@@@@ ` @@``@
+    *     + ;@ @;@.@%? ` @  +  :@ @@@``@@@ @  @@
+     :   @ :@ @@@@@@@ @@- @`` @ @@ :@`+@@@@@ @
+*      .   ;@@@@@ @`: @    @ @@ `  @ @@@@@@@@@ @
+         @@@@@@`@@@@@:#: :- - @@@`@@@@@ @@@@@  @
+:      @    @@ `@.`@?        @@@ %@` @@@@ @@@`@
+      @    ``:`@`@@@@:` #`:. -:`@`@:@@@@@@@@@@@@
+       ; @=@@ @@@@@@- @  @`:@`@@`@@@@@@@ @@@%@ @
+          @@@@:@@@@@@   -@@@: @@%@@@@@@@ @@ @@@@
+;           @@@@@@ @@+@@ `@@@ @ @@@@@@@@@@.@  @@
+             :  @ @@ @ @ @ `@@ @@.@@@@@@  @@   @
+    :         -@ @@.%@@- : @ `@@%@@ @`@@@@@.@@ :
+     =      @   @@@@@@@`:? @@@@@@@@@@@@@@@@@@ :
+            `  @@ @@@@@@@`@@@ @@@@-@ @@@.@@@@@@@
+    ;        @@.  @@ @@@@@@@@@@*@@- @.   @@ @@@@
+             @@ @. @ @@`@@` @@ @@  @  `@ .@@ @ @
+```
+
+**3. `portrait_Adele_McNeilan_Ballard_approximately_190`**
+Caption: A sepia studio portrait photograph of a woman with dark curly hair pinned up, wearing a high-necked dark dress with lace trim and turned slightly to her left against a plain dark background.
+
+```text
+                                 :
+                                 -
+                                    .
+
+                                @
+
+                      @ :              -
+                 @   - @`@@   @:
+                    @  @ @@ @@@         . =    `
+                 @@ .@`  ::@@@@@ @          `
+              @ @:  .@ ; @    ..@
+               @ @`*  :@=-+@    @@ @- @
+   `             @:@@?`;:@@  .@@
+                 @ @@* :-  %@-@@ @
+                @@@ @`@-  `  .@ :  @
+              :  @@@@ @`   @  @@    @ @
+                 @- @  @- : - @   @ @ @
+                 =@ @ :   @ @
+               @  @@@ :@@@ :`@@@: @ @
+                  @ @ ` @`@ `
+                 @ @@@@   .@ @@      @
+          @   @     :@@` @`@  @
+                   : @@@ @  @      @
+                    @ @          -
+```
+
+**4. `portrait_Amelia_Earhart_1928_jpg`**
+Caption: Young woman in a leather flying helmet with the chin strap fastened and a heavy coat with a wide collar, standing in front of a brick wall and looking up to her left.
+
+```text
+                  +           :  *             ?
+     ;         ?        *                  *
+   = ;       ;           :     @
+:   =     -      = `         `# ;: `
+ ; =   =   -  *=      @ @   @@ # `@-  .  *
+      ;   ;+  :    -  `      @?@@@`@ +
+; -      . .=-   :: :   :;`? %@` %=@       *
+  =:  -?+` ;  ::` `    `%::@=@ @:` =@    *
+ @  `-=@ @;@ #=@   =    ` ``@#`@@@@:@@*
+ @   :   ?- @``@     *@.@@@;@: ` @.`@@: :@
+      @ -   @@@ :`@%-```-  *@@@`* :@+@ .@ =  *
+     @  -*;@:;.` @@` *` @ @@;@:@``@@+ : @ #@  *+
+   @@   @ @@@ @@@  @ :`@@@`@@. @ .@@.@@@@@ : :
+ @   @    -@@ @@:`@@  @ :@@@@@:@;@@@@@ @@@-@  =*
+@ @: @ -    @:`.@ **` `@%@: @@ -@@@@@@ ;@:% ` =
+    @@@@:@@@@@@`@@@@ @@@:@@@@@ @@@%@ @@@@@.@@ ?
+    @@@ @ @@@=@ @ @@=@ .@?:@@@ @@:@@`@? @@+:  ;
+  `@` @ @ @@@@@@@@%@ @@ @@ @ @``` @`@@@`@ @.@@@@
+.@@@@-@@@@@@@@@@@@@@@@@@@@  @@@@@@@@@ @@`@@:@@.@
+ @`@@@@@@ @@@@@@@ @-@@@ @@@@ @%@@ %@ @` =@@@@ @;
+  : @@ @@@@:=@@@ @@@@@@@@:@@.@@+ @@@` @@@@@  @
+ @@@:@.@@@@ @@@ `@@ @@ :@@@@@@.@ `; @@@ :@-@`@ @
+@ @@@@@@@ @@@@.`  @@ @ @@ @`# :@@ @@ @ @@@@@ @.@
+@@* @@:@.@@  @   @@:@@@@@@@@@.@@@@  @   @@ @  @
+```
+
+**5. `portrait_Bill_Clinton_jpg`**
+Caption: A colour portrait photograph of a grey-haired man smiling at the camera, wearing a dark suit, a light blue shirt and a patterned red and blue tie, framed from the chest up with a bookshelf and a flag behind him in soft indoor light.
+
+```text
+@ `@ @  .:@  -     @    -  -. `
+   @  @ @@@      . @@=  ;@;@: . @ -@ @@     ` :
+ `   @@:@@ =   : -=` . ;-=:@=;@ :  -:@  . @    ;
+. @ @ @@ @@@ @@.:.@`@ @`-=-    @@   *   @@@  @
+ @  @@@@ @     @@@ `*  ;@:@@;%:.=@@@ @  `:@ @-`
+  @ @@  @::@@@@=@;@@@`-``- ` @@ --@ @@   @-@:@@@
+`@@@@@@` @@@@ @` *::+ @: ` :  @    ;@ ..@ @@@@@@
+ @ @@@@@@@@@@  `@@`  :-```:-  @= -@:  @@@ .@@`.
+: @ @@.@@ - @  .  *  %: : . : @ ; :`;  .@@@@  :@
+ @@@ .@@@ @@@@ @@ +`` ``  @:@   @@@@`@`@:  . .`
+ #@@@:@@@*@` @@#   `  `:`-`;@*`:@- @.@@ @@@   @`
+@@@@@@@ @@@@@ @ .  `@ `.;- `-+:: @@::@@`@ @`  @
+@@ @@@  :@@@@`@ @@      ;?:` `@ `@@:@@@@.:@ @@ @
+@- @`@@@@@` @@@@ @ @ -%-@ `-: =?`:`@@@@.@ @ .@@@
+@@- @@@@`@@@@@@@ @  +`@:`:`:;- := @@@``@@`@@  @.
+@ `@@@@@@ @@@@@@ @`  : -:: ` ; @ @@@@@@@@@`@@@`@
+@@@@ @@@:@@@ @@.@ @@@ :` @-` `:-@@@@@@@@ .@@@@@`
+ @@@@`%@@@ @@@@@@`` @:@@:-* : @`@`@@@@ `@@@@@ @@
+@  @@@@ . @ @ @@@@@ ``@@ @@@@@@@@:@@@@@ @@@@@@@
+ @ @@  @ @@ @@@@@@@@ @@ @@@@- @@@%@@@@ @. @@@  @
+@@@ @@@@`@@@@@@@@@@@? @@@@@@@`@`@@@@ @@@  @  @
+  : @ @@ @@@ @@@@@@:@ @@@@@ @:@:@ @ @@@@ @ .   @
+@@  @@@ @@@@@@@@@@@@@ `@@@@@@@@@@@@@@@@@@ @` @ @
+   @@@ @@@ @@@  @@@@`:@@@ @@@:@@@@ @@ @ @    @@
+```
+
+**6. `portrait_Black_and_white_portrait_of_emperor_Meij`**
+Caption: A black-and-white formal portrait of Emperor Meiji of Japan with short dark hair and a moustache, wearing an ornate dark military uniform with a sash and decorations.
+
+```text
+                      + `
+                         @  -
+             - *       ` :@
+              @      @:  @@@ @
+                @@  @`` @@@@@@
+     `           `-  @ @ @@@@`@@@            `
+      `     @       @ ` @  @  @               `
+     ``   @% @   `  +      @ *-@ @@ @         -
+        @@   + ``@ ;     @@@@@@@.   =   -
+ `     @   ;  @   @ @ ` @@@`@@@@
+     -    % @ @@@ @` @ : :`@@-@
+@   `@ @@@``  -@ @@ @@@@@@@@@.@ @        -=
+     @ @@   `@`@ @@@@@ `@ @@@@@ @      -
+   @ @@@:  `@@ @@@@@@@@@@%@@@@@@
+ @  @@ @ @ @`@@@ @@@@@@@@@@ @ @@
+@@:@  @  @@`@.@ @@@@@@@@@@@@@.@@@@
+@:   @@@ @:@@@@@@`@@@@:@@@@@@@ - @
+         @ . @`@@@@@@@@@@`@@@@@@@
+@`=  @  @?-:- @ @ @@@@ @. @`@@        -
+;     -@` `@   @@@@@ @@ @@@ @           `
+        :  @     @@:@@:@@@@@@@ @@  @        .
+            @  @@ @@ @   @ @@ @`@   @
+ @      @@-:@  @ @@   @@`@-` :@ `@
+          @` @ @ @ @  @@ ``  `    @@
+```
+
+### 5. Run 013 (text/style, masked_v4) config and history
+
+| item | value |
+|---|---|
+| run | 013 line-art masked_v4 (`data/checkpoints/asciigpt_masked_v4_lineart_001.pt`) |
+| rows | 22,501 line_art rows (20,501 train / 2,000 recorded held-out val); derived face/object rows excluded by `--categories line_art` |
+| grid / model | 40x20; D112 (was D96), 2 layers, 4 heads, FF224 (was 192), local radius 1, 2 spatial latent blocks (was 1), attentive caption, PAD token; 1,710,322 params (was 1,414,050, +21%) |
+| losses | structure 0.1, blank class 0.5, blank penalty 0.15, ink amount 0.5, contour 0.3 (blur 5), continuity 0.3, glyph class 0.2, glyph cap 16 |
+| optimisation | bs64, lr 0.003 cosine wd 0.01, seed 1337, 3 epochs, early stopping patience 2, best epoch 3 by val loss 2.8886; elapsed 5,402s (~90.0 min) CPU |
+
+Epoch history (val loss / val char / val non-space / val ink gap / val pad):
+
+| epoch | val_loss | val_char | val_ink | val_ink_gap | val_pad | seconds |
+|---|---|---|---|---|---|---|
+| 1 | 2.9467 | 0.3651 | 0.0393 | 0.1464 | 0.6118 | 1854.12 |
+| 2 | 2.9060 | 0.3582 | 0.0483 | 0.1376 | 0.5021 | 1835.28 |
+| 3 | 2.8886 | 0.3617 | 0.0508 | 0.1412 | 0.5094 | 1712.37 |
+
+Val loss still fell at epoch 3, so the larger model had not clearly saturated yet; 3 epochs
+was the time budget chosen for this CPU round. Val loss includes the new loss terms, so it
+is not comparable to run 011's val loss.
+
+### 6. Line-art held-out before/after (runs 005, 007, 009, 011, 013)
+
+Same recorded 2,000-row split and same targets as earlier tables. Generated/target ink is
+average ink cells per 800-cell grid. Run 013 passes the blank-collapse check in both sample
+and argmax mode (ink F1 > 0.35).
+
+| model | rows | char acc | non-space acc | ink F1 | blank acc | gen/target ink |
+|---|---|---|---|---|---|---|
+| lineart_causal (run 005), sample | 2000 | 0.4228 | 0.0470 | 0.4568 | 0.5717 | 352.6 / 409.9 (0.86x) |
+| lineart_masked (run 007), sample | 2000 | 0.3994 | 0.0529 | 0.5230 | 0.5248 | 392.5 / 409.9 (0.96x) |
+| lineart_masked_v2 (run 009), sample | 2000 | 0.3493 | 0.0642 | 0.5762 | 0.4267 | 474.1 / 409.9 (1.16x) |
+| lineart_masked_v3 (run 011), sample | 2000 | 0.3796 | 0.0572 | 0.5533 | 0.4795 | 433.2 / 409.9 (1.06x) |
+| **lineart_masked_v4 (run 013), sample** | 2000 | **0.3865** | **0.0586** | **0.5506** | **0.4886** | **425.8 / 409.9 (1.04x)** |
+| lineart_masked_v3 (run 011), raw argmax | 2000 | 0.4852 | 0.0428 | 0.3737 | 0.6231 | 305.6 / 409.9 (0.75x) |
+| **lineart_masked_v4 (run 013), raw argmax** | 2000 | **0.4834** | **0.0454** | **0.3857** | **0.6181** | **311.7 / 409.9 (0.76x)** |
+
+- **Text/style moved only a little.** Sample char acc 0.3796 -> 0.3865 (run 009 0.3493);
+  non-space 0.0572 -> 0.0586; ink F1 0.5506 (was 0.5533, still below run 009's 0.5762);
+  blank acc 0.4795 -> 0.4886. Sample ink 425.8 vs 409.9 (1.04x; mean per-sample absolute
+  gap 99.1 cells of 800). Raw argmax ink F1 0.3737 -> 0.3857 and char 0.4834, but argmax
+  under-draws (311.7, 0.76x; mean gap 157.8 cells) and no longer needs a blank margin to
+  pass the blank check.
+- **More capacity (1.71M params, D112, second spatial block) did not stop the glyph noise.**
+  Validation loss still improved at epoch 3, but held-out metrics changed by <0.01 and the
+  samples are still glyph noise. The capacity increase is not enough on its own.
+
+#### Line-art mode - 6 generated held-out samples (run 013, lineart_v4, sample decode, glyph cap 16)
+
+**1. `lineart_002e822e19`**
+Caption: Two Sesame Street characters, Bert and Ernie, standing side by side facing forward
+
+```text
+                 _    _        /     _.
+        .         ' _   .         /
+                _  #     |  \\      .
+   :         .                    //'  |
+       '           _ __     .          _
+    .         - -  :--  =         . |
+        .\   _   __   |_|    -       \ |
+             _. .|   .     _/ | |.  ;  /
+             /# -_   \  '  + `/      '_
+    ./        /   / /       _    '    '
+         _   '  |- \ =  %..-           \
+     /     -/= '/ |.\_-      /       /
+   |   | _ '  /  -__|-\ - /   |        |
+         | _      `  .    .           '
+     |     `     /  .   \=   -
+          _       _ :- `      _      `
+|'            _      _ .'     /
+    _      .        _  '   \           /
+                  _     /      /    /
+         -          '    : |   '\      '
+```
+
+**2. `lineart_0052397707`**
+Caption: Scarlet johannson sitting on a couch. 5 star hotel. Tower in Tokyo. Neonlight. Modern.
+
+```text
+` . `=;?##+... ?.;._.:+-...;..#.%+-: -+*
+.%` .?#;+-?;+-?:%:%-*%.;?+. -`=*-#**#..*
+ `:*-`?=.#*++#= #-.:|:`..-..;=.%..?\= =
+-?``==::?-?`* =.%`. ;-**=-:= +=;-.=;+;.*
+:= -**.-.:%? ?*;-% %=.%+#:=`=*%._=..;+=`
+`.+.%+=*#-%-*?. ?%:..#=;#-?*-_*`*...`.`.
+ `++:`= -.#=;-:?-;--.` :?-` =#?;*:%+-?.;
+ #.*=++#%  *?`;==:++ =+-*  ?|::?#-*|?* .
+;+; `==`+==_..+%.# `.?;-?  =*.=;+`=..:+?
+%*:-.?%+=- -`;*`:`=%.=  *#?:;`: `?+: ;;=
+ *%: ?: =-*.`*%?.- -;+-%;?=#`%;=%%: ; =-
+#?*.?-::*-*:.+=.?:`=`  # ?%:;``-#*|`-``:
+-+?*%-? ==_= =. -+* :-;-_-*#`%::.-`*--;;
+. ==#-:#*  ;* *`:# #`**?-:.#.`#_;*`='*-.
+::`.*+=` .`?_.:+=*#- .=+-%+.?==`-=?.?%*:
+?+.+?\;=.?+ .-?+ -*%-.?- *-`::--`==`?=.`
+-:. :=+ :-*?.  %*-- ?`+-::.:*`:--%`*=.`#
+#-*;+:*`% :.--?=``++`=:-; *-.=:.#?-; .=:
+#:*#%*%#``.:*-.=--.=#-?:.*. `.: --.;:`-#
+*.#.?:  *-*=*-;-= =:?; -.#``+-+*`=%;;:-;
+```
+
+**3. `lineart_0080d1d826`**
+Caption: A picture of a cute girl at a meadow, smiling, at night, in anime style
+
+```text
+?=;:#*?*:-::?:.`%.+.`-;?;;;*=-:.?=.;:-`=
+==`-%=:#+`;:==.;.;.==:;?:+;..`%:%+%.`?:?
++.`;.-+`=:-*`:#:**:?`.+*==;-:-=*=.-? ``*
+- +::?=:==;`*-.=:`=%=++-..-:==%?- .-?`?*
+?`;:#:`=.?:+*-#=`---.:..:*.?::-=-;=-+:`?
+.:*``.?*=`-.?-=`-`:?*`?#%`#*-:=#*--`=..?
+`?%: -* *=-%. .#+??-=*% *.:::;+;%:``-;.?
+.#*?:.;:.:.-=#=%% :?.;+%:# +..%:??.;?-:-
+-*.:  %*+=.=?#++`.+.=--`;*`*?=;=;:#+. ;?
+.`:-.:;#??;`-*:``:`.%?#:=?`+++ .`=%:*`*:
+#;#=::*?%:-=::-+=*?;?::=*#+....;?-.?=.``
+-`*`:?.%:-*%.:*.::;`+*.`:-%`?-?-+-=#*-=*
+`:`=?=?; -:%:.+-;%`##.%-`=--?-%?*= %;-%=
+-`=++:;=?*;?=*##?# *-# ?`*?;`;=.==-?:-;:
+.:-.*=-;`#%;#.-``  =.+`?..;-#%?=-?;:?`;*
+-`;=--#=`::%?:#`:*-;:=:=::.`+?+;:=  :+.;
+`:;` =...+;.`% ;?`;::*?+.:+*- .?:=:`;=;.
+-`: +# -?#.;-**;;=%`= -#-; +`;;. *-*--+=
+:** *;. - -=:**=%-:*:%.?.#==:-+`++-::;*%
+*:`:=#?:#*;`*.:==?`%%=%``?-?--?:;-*+*:--
+```
+
+**4. `lineart_00b335fa49`**
+Caption: Desktop computer setup with monitor, tower, keyboard, mouse, and speakers facing forward
+
+```text
+    \      _ .. __\   _ _ \-. `:\ __ \__
+    _     - \   '_   _  _\ '_ -|_ - \\/_
+      -;  .   _    __\ |_    -  . = ' |_
+        _._ _  _     | .\ \   _    |/ .|
+              /|-;|  \  -_|# /' |_ |\|\_
+         _\ _ . \  |    _//'  \.'_ ' / \
+   :         \:  _|  | _'/-    /_||.| /\
+/       -  -  _\ `  - / .    %  \ -:/| |
+    _ ' |   = /|-  __  /  \ .. .\'  __ |
+ _|   _| _ __ \|   -|| _ = \- #/\/|_.| |
+ _  '  / _ '  /-| %  ' \\  :  ./_ \ ||\|
+    -  -  / _ - '/# :___ ` -. _\||;.'| \
+   -.   | -|      -  = \/'_  '    _ _ .|
+   '| '| \||_/|./_  \_: /;.  . /_: =| .|
+            ;  # ' -   -  |-|_ /|  '//\'
+        |    ' *|   _ _%\_ | |    | \' ;
+                     ; .    |'  |/'   /_
+       .  |  \  - | -  * -/ ' | |/'\|/`'
+              \\ . _ |. _    -% -  '  ;
+      _      -_-_|   |__\   .`_*'' / -`
+```
+
+**5. `lineart_00d3b5fe0f`**
+Caption: Photo of a pigeon in a well tailored suit getting a cup of coffee in a cafe in the morning
+
+```text
+=--?==. -;-.=``==.``;; #`-?.=-*-:?`?:%-%
+%- ==#=#-?%:++%=*+: +.+*=  =++%:.#?*+;``
+;-::`#:-+;?=:+.+ *=-``?.%`-*?:.--:+*?;;-
+:=--.+--`%%;?*;-=%- -+:?+%=`.-`%:;=..*+.
+*?;;-:=:-`:`;?*.*.*-#+##.:#+#?-`=-#=+;`;
+;;*.*::?;:*:?-++*+::*=#?+:*##+?*-`?.::;.
+*?``+*?.`:?;:%;#:+*.=+#* ;+:*`-%%#.#-=?`
+:*:.``*%??-:.;+?%*;`. ++*``=#.%#*:::? *=
+. ??*.:`;=??`*;+#%+==-`-:=+?#-`.*;;.+..:
+ =:? .;:.;+#?.##*==#;+%*#::#=:`%=-+#.?.=
+-?=*..:.?*?*:::+##-*`.+#=-##`...?`*;*?-:
+:*%:;?*`%#;. .`.% +- .;#%=:# ??:-;?:?`?-
+:`;;;# -`.*:=.;;`; ?%=?*%`.%`:.*??;?=*:?
+=:+ :.+::%.+#%#? ``+; `;=%? =`+;%#%#==#;
+`-;;-:+:;?.+: %%++*=:%`-+-`-%. *..;.:`*%
+%?#-%.`-.?`=:*#+ - `#=; -.:;?:::+-=:;*`=
+:.`.*=-.:=-==-;:+=`+*??=+`.*+#.#=?;-+`+:
+=:``?`:#:#+% `=*.#=` -=:%```=#`%-`#*:=..
+:` :.?-:-:`%=`#*?  *.==+-?:+?;%-* :;=+:.
+=:: ` ?` .-:%#:=;-*`.=;:`.*=-#*== -=:=*:
+```
+
+**6. `lineart_00e382e7e3`**
+Caption: A tall penguin character standing upright with flippers extended and a small beak, facing left
+
+```text
+     :_         __    ._  .  _.'_____\ .
+             ._   _  \   \  \\   - \_
+         '\     .             . /.|  _\
+      |.   -   /\    _`/  ;;_ | ';.\   _
+              /   _     \|  . '_  #  |=
+          \ |     \   :         /.=  '\|
+    ;  / :-    #    - '   .\. |  \_ \ '_
+         .\ _  \  _._ - /_ \  |\   /
+     /      /    /. |   | __|..|/|  |  -
+|  -  | _ _      _   .    --  _/ |'   _.
+  \  \_ .    : `+_/\/.\ \ ./. =-\ -
+ /  -  '   /-      __'`._  \\ /  // '| |
+|    _ -    . / _-';  /_/ - _  . ':-|/
+   `  |_      \  '  '_| |     /       /
+  `   | -    .   _ |%     \ -/  -.  .  |
+        _ -    _ /;  /     _       /- __
+              :       . .       //
+  '     _ '_  _   _   -  .     _   .   '
+       |-   +\  _       `  |   ./\   \
+         '     _  '         .  /  '  '
+```
+
+### 7. Did a person read the samples? (plain yes or no)
+
+**No. A person still cannot read these 12 samples as portraits, objects or scenes.**
+
+The six portrait samples are mostly `@` blobs and punctuation texture. Some have a vague
+central mass (for example sample 2 and sample 6), but no face, person or object is
+recognizable. The six line-art samples are sparse fragments or dense punctuation noise;
+none shows the caption subject. The glyph cap removed the rarest glyph types (sample
+portrait output now uses only the 12 allowed glyphs; line-art uses 16) and the continuity
+and glyph-class losses changed the training signal, but the output is still glyph noise,
+not readable shapes.
+
+### 8. Did the ink amount match the target?
+
+**Yes in sample mode for both modes, no in argmax mode.**
+
+- **Portrait mode (1,152-cell grid, target 456.7):** sample mode draws 423.4 ink cells
+  (0.93x; run 010 was 1.56x, run 008 2.37x), mean per-sample absolute gap 169.5 cells
+  (run 010 291.3). Argmax draws 344.5 cells (0.75x, gap 216.7).
+- **Line-art mode (800-cell grid, target 409.9):** sample mode draws 425.8 cells (1.04x;
+  run 011 1.06x, run 009 1.16x), mean gap 99.1 cells. Argmax draws 311.7 cells (0.76x,
+  gap 157.8).
+- So the sparse converter targets plus balanced buckets and the ink-amount loss brought
+  the portrait overdraw down to a small under-draw in sample mode; argmax still
+  under-draws in both modes.
+
+### 9. What still blocks readability
+
+- **Portrait mode:** the training pool now matches the held-out converter style and
+  density much better (clean training buckets 11 / 133 / 793 / 4,117; mean density 0.765
+  vs 0.896), and ink amount is close. But the samples are `@` texture without clear
+  portraits. Possible causes: the derived source images are Pickapic prompts, not curated
+  portrait photos (their captions are short prompts, not visual descriptions); the masked
+  decoder still uses radius-1 local attention with no global shape plan; blank accuracy is
+  high (0.7614 sample / 0.8346 argmax) so the model buys char accuracy with blank cells;
+  the 0-10% bucket still has only 11 unique rows.
+- **Text/style mode:** more capacity (1.71M params, D112, 2 spatial blocks) gave only a
+  small char-acc gain (0.3796 -> 0.3865) and ink F1 stayed flat (0.5506); val loss was
+  still falling at epoch 3, so more epochs may help, but caption-only conditioning still
+  cannot make a coherent layout. Image conditioning or much more capacity/data is still
+  needed.
+- **Both modes:** glyph noise remains. The glyph cap is a decode-time cap only; it does
+  not make the model use glyphs as strokes of a shape. Next steps should target spatial
+  conditioning (wider local attention or global shape plan), stronger shape targets, or
+  image conditioning for text/style mode; keep the blank check and do not tune on the
+  held-out splits.
