@@ -22,6 +22,176 @@
       "query": "portrait studio lighting black and white photograph",
       "pick": 2,
       "notes": "shading reference"
+    },
+    {
+      "query": "mountain lake reflection photograph featured picture",
+      "pick": 2,
+      "notes": "shading: landscape"
+    },
+    {
+      "query": "sunset clouds landscape photograph featured picture",
+      "pick": 2,
+      "notes": "shading: sky"
+    },
+    {
+      "query": "desert sand dunes photograph",
+      "pick": 2,
+      "notes": "shading: dunes"
+    },
+    {
+      "query": "forest path sunlight photograph",
+      "pick": 2,
+      "notes": "shading: forest"
+    },
+    {
+      "query": "snow winter landscape photograph",
+      "pick": 2,
+      "notes": "shading: winter"
+    },
+    {
+      "query": "waterfall long exposure photograph",
+      "pick": 2,
+      "notes": "shading: waterfall"
+    },
+    {
+      "query": "sea cliffs coast photograph",
+      "pick": 2,
+      "notes": "shading: coast"
+    },
+    {
+      "query": "river valley aerial photograph",
+      "pick": 2,
+      "notes": "shading: valley"
+    },
+    {
+      "query": "cathedral interior vaults photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "mosque interior dome photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "lighthouse photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "suspension bridge photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "castle on hill photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "old town street night photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "train station interior photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "windmill photograph",
+      "pick": 2,
+      "notes": "shading: architecture"
+    },
+    {
+      "query": "still life painting flowers vase",
+      "pick": 2,
+      "notes": "shading: still life"
+    },
+    {
+      "query": "still life fruit bread painting",
+      "pick": 2,
+      "notes": "shading: still life"
+    },
+    {
+      "query": "vanitas still life painting",
+      "pick": 2,
+      "notes": "shading: still life"
+    },
+    {
+      "query": "flower bouquet photograph dark background",
+      "pick": 2,
+      "notes": "shading: still life"
+    },
+    {
+      "query": "black and white studio portrait woman",
+      "pick": 2,
+      "notes": "shading: portrait"
+    },
+    {
+      "query": "black and white portrait elderly man",
+      "pick": 2,
+      "notes": "shading: portrait"
+    },
+    {
+      "query": "Renaissance portrait painting",
+      "pick": 2,
+      "notes": "shading: painting"
+    },
+    {
+      "query": "ballet dancer photograph",
+      "pick": 2,
+      "notes": "shading: figure"
+    },
+    {
+      "query": "marble sculpture museum photograph",
+      "pick": 2,
+      "notes": "shading: sculpture"
+    },
+    {
+      "query": "lion portrait photograph",
+      "pick": 2,
+      "notes": "shading: animal"
+    },
+    {
+      "query": "owl close up photograph",
+      "pick": 2,
+      "notes": "shading: animal"
+    },
+    {
+      "query": "horse head photograph",
+      "pick": 2,
+      "notes": "shading: animal"
+    },
+    {
+      "query": "elephant photograph",
+      "pick": 2,
+      "notes": "shading: animal"
+    },
+    {
+      "query": "bird of prey portrait photograph",
+      "pick": 2,
+      "notes": "shading: animal"
+    },
+    {
+      "query": "classic car front photograph",
+      "pick": 2,
+      "notes": "shading: vehicle"
+    },
+    {
+      "query": "motorcycle photograph",
+      "pick": 2,
+      "notes": "shading: vehicle"
+    },
+    {
+      "query": "sailing ship photograph",
+      "pick": 2,
+      "notes": "shading: vehicle"
+    },
+    {
+      "query": "telescope photograph",
+      "pick": 2,
+      "notes": "shading: object"
     }
   ]
 }
