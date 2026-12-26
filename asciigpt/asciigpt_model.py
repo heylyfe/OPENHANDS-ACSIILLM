@@ -1,9 +1,15 @@
-"""Small image+caption -> ASCII character grid baseline (ASCII-GPT).
+"""Small caption -> ASCII character grid baseline (ASCII-GPT).
 
 This is a deliberately small transformer decoder (default ~0.4M parameters)
-that reads a resized source image and a caption, then predicts a fixed ASCII
-grid one character at a time. It is a working training baseline for the
-dataset pipeline, not the proposed 500M model.
+that predicts a fixed ASCII grid one character at a time. It has two
+conditioning modes selected by ``AsciiGPTConfig.conditioning``:
+
+- ``image_caption`` (default): reads a resized source image and a caption.
+- ``text_style``: reads only a caption and a style tag (for example
+  ``line_art``, ``portrait`` or ``object``); no source image is used.
+
+It is a working training baseline for the dataset pipeline, not the proposed
+500M model.
 """
 
 from __future__ import annotations
@@ -62,6 +68,8 @@ class AsciiGPTConfig:
     caption_max_len: int = 24
     dropout: float = 0.0
     vocab_size: int = 2
+    conditioning: str = "image_caption"  # image_caption | text_style
+    style_vocab_size: int = 2
     preset: str = "tiny"
 
     @property
@@ -75,6 +83,9 @@ class AsciiGPTConfig:
     def from_dict(cls, payload: dict[str, Any]) -> "AsciiGPTConfig":
         known = {f for f in cls.__dataclass_fields__}
         return cls(**{k: v for k, v in payload.items() if k in known})
+
+
+CONDITIONING_MODES = ("image_caption", "text_style")
 
 
 def config_for_preset(preset: str = "tiny", **overrides: Any) -> AsciiGPTConfig:
@@ -250,10 +261,20 @@ class CausalBlock(nn.Module):
 class AsciiGPT(nn.Module):
     def __init__(self, config: AsciiGPTConfig):
         super().__init__()
+        if config.conditioning not in CONDITIONING_MODES:
+            raise ValueError(
+                f"unknown conditioning mode {config.conditioning!r}; "
+                f"expected one of {sorted(CONDITIONING_MODES)}"
+            )
         self.config = config
         if config.d_model % config.n_heads != 0:
             raise ValueError("d_model must be divisible by n_heads")
-        self.image_encoder = ImageEncoder(config.d_model)
+        if config.conditioning == "image_caption":
+            self.image_encoder: ImageEncoder | None = ImageEncoder(config.d_model)
+            self.style_embedding: nn.Embedding | None = None
+        else:
+            self.image_encoder = None
+            self.style_embedding = nn.Embedding(max(1, int(config.style_vocab_size)), config.d_model)
         self.caption_encoder = CaptionEncoder(
             config.vocab_size, config.caption_dim, config.d_model, config.dropout
         )
@@ -275,25 +296,53 @@ class AsciiGPT(nn.Module):
         mask = torch.triu(torch.ones(length, length, dtype=torch.bool, device=device), diagonal=1)
         return mask
 
-    def forward(self, images: torch.Tensor, caption_ids: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        """Teacher-forced logits: (B, n_cells, 95)."""
-        batch = images.shape[0]
-        n_cells = self.config.n_cells
-        device = images.device
-        image_vec = self.image_encoder(images)
+    def _condition_tokens(
+        self,
+        images: torch.Tensor | None,
+        caption_ids: torch.Tensor,
+        style_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the two prefix vectors (position 0 and position 1)."""
         caption_vec = self.caption_encoder(caption_ids)
+        if self.config.conditioning == "text_style":
+            if style_ids is None:
+                raise ValueError("text_style conditioning needs style_ids")
+            if self.style_embedding is None:
+                raise RuntimeError("text_style model has no style embedding")
+            style_vec = self.style_embedding(style_ids.to(caption_ids.device))
+            return (
+                caption_vec.unsqueeze(1) + positions[0],
+                style_vec.unsqueeze(1) + positions[1],
+            )
+        if images is None:
+            raise ValueError("image_caption conditioning needs images")
+        if self.image_encoder is None:
+            raise RuntimeError("image_caption model has no image encoder")
+        image_vec = self.image_encoder(images)
+        return (
+            image_vec.unsqueeze(1) + positions[0],
+            caption_vec.unsqueeze(1) + positions[1],
+        )
+
+    def forward(
+        self,
+        images: torch.Tensor | None,
+        caption_ids: torch.Tensor,
+        targets: torch.Tensor,
+        *,
+        style_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Teacher-forced logits: (B, n_cells, 95)."""
+        batch = caption_ids.shape[0]
+        n_cells = self.config.n_cells
+        device = caption_ids.device
         positions = self.pos_embedding(torch.arange(n_cells + 2, device=device))
         bos = torch.full((batch, 1), BOS_ID, dtype=torch.long, device=device)
         prev = torch.cat([bos, targets[:, :-1]], dim=1)  # BOS, c0 .. c_{n-2}
         token_vec = self.token_embedding(prev) + positions[2 : 2 + n_cells]
-        x = torch.cat(
-            [
-                image_vec.unsqueeze(1) + positions[0],
-                caption_vec.unsqueeze(1) + positions[1],
-                token_vec,
-            ],
-            dim=1,
-        )
+        cond0, cond1 = self._condition_tokens(images, caption_ids, style_ids, positions)
+        x = torch.cat([cond0, cond1, token_vec], dim=1)
         mask = self._causal_mask(n_cells + 2, device)
         for block in self.blocks:
             x, _ = block(x, causal_mask=mask)
@@ -303,29 +352,33 @@ class AsciiGPT(nn.Module):
     @torch.no_grad()
     def generate(
         self,
-        images: torch.Tensor,
-        caption_ids: torch.Tensor,
+        images: torch.Tensor | None = None,
+        caption_ids: torch.Tensor | None = None,
         *,
+        style_ids: torch.Tensor | None = None,
         temperature: float = 0.0,
         top_k: int | None = None,
         generator: torch.Generator | None = None,
     ) -> torch.Tensor:
         """Decode with KV cache; greedy when temperature=0, else sample.
 
-        Returns character indices of shape (B, n_cells).
+        ``images`` and ``style_ids`` are optional only when the matching
+        conditioning mode is active: image mode needs ``images``, text/style
+        mode needs ``style_ids``. Returns character indices (B, n_cells).
         """
         self.eval()
-        batch = images.shape[0]
+        if caption_ids is None:
+            raise ValueError("generate needs caption_ids")
+        batch = caption_ids.shape[0]
         n_cells = self.config.n_cells
-        device = images.device
-        image_vec = self.image_encoder(images)
-        caption_vec = self.caption_encoder(caption_ids)
+        device = caption_ids.device
         positions = self.pos_embedding(torch.arange(n_cells + 2, device=device))
         bos = torch.full((batch, 1), BOS_ID, dtype=torch.long, device=device)
+        cond0, cond1 = self._condition_tokens(images, caption_ids, style_ids, positions)
         prefix = torch.cat(
             [
-                image_vec.unsqueeze(1) + positions[0],
-                caption_vec.unsqueeze(1) + positions[1],
+                cond0,
+                cond1,
                 self.token_embedding(bos) + positions[2],
             ],
             dim=1,

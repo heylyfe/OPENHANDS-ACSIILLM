@@ -1,4 +1,4 @@
-"""Training loop for the small image+caption -> ASCII baseline (ASCII-GPT)."""
+"""Training loop for the small image+caption or text/style -> ASCII baseline (ASCII-GPT)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,20 @@ from .imaging import load_image_rgb
 from .utils import ensure_dir, now_iso, write_json
 
 
+STYLE_BY_CATEGORY = {
+    "face": "portrait",
+    "general_object": "object",
+    "detailed_shading": "shading",
+    "line_art": "line_art",
+}
+
+
+def style_for_category(category: str) -> str:
+    """Map a dataset category to the short style tag used in text/style mode."""
+    category = str(category or "unknown")
+    return STYLE_BY_CATEGORY.get(category, category)
+
+
 @dataclass
 class SampleRecord:
     id: str
@@ -42,6 +56,7 @@ class SampleRecord:
     source_image: str
     source_key: str
     ascii_output: str
+    style: str = ""
 
 
 @dataclass
@@ -55,7 +70,22 @@ class EncodedData:
     targets_text: list[str]
     source_keys: list[str]
     vocab: dict[str, int]
+    styles: torch.Tensor | None = None
+    style_tags: list[str] = field(default_factory=list)
+    style_vocab: dict[str, int] = field(default_factory=dict)
     excluded: dict[str, Any] = field(default_factory=dict)
+
+
+def record_style(record: SampleRecord) -> str:
+    return record.style or style_for_category(record.category)
+
+
+def build_style_vocab(styles: list[str]) -> dict[str, int]:
+    """Deterministic style-tag -> id mapping built from training rows only."""
+    ordered = sorted({str(style) for style in styles if str(style)})
+    if not ordered:
+        ordered = ["line_art"]
+    return {style: index for index, style in enumerate(ordered)}
 
 
 def load_accepted_records(dataset_path: str | Path, repo_root: str | Path) -> tuple[list[SampleRecord], dict[str, Any]]:
@@ -99,6 +129,64 @@ def load_accepted_records(dataset_path: str | Path, repo_root: str | Path) -> tu
     return records, excluded
 
 
+def load_style_records(
+    dataset_path: str | Path,
+    repo_root: str | Path,
+    categories: list[str] | None = None,
+) -> tuple[list[SampleRecord], dict[str, Any]]:
+    """Read accepted JSONL rows that have text and ASCII art; images not needed.
+
+    Used by ``text_style`` mode. The style tag comes from an explicit ``style``
+    field when present, otherwise from the category mapping in
+    ``STYLE_BY_CATEGORY`` (line_art -> line_art, face -> portrait, ...).
+    """
+    root = Path(repo_root)
+    path = Path(dataset_path)
+    if not path.is_absolute():
+        path = root / path
+    allowed = set(categories) if categories else None
+    records: list[SampleRecord] = []
+    excluded: dict[str, Any] = {
+        "total_rows": 0,
+        "empty_caption": 0,
+        "empty_ascii": 0,
+        "category_filtered": 0,
+    }
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            excluded["total_rows"] += 1
+            category = str(row.get("category") or "unknown")
+            if allowed is not None and category not in allowed:
+                excluded["category_filtered"] += 1
+                continue
+            caption = str(row.get("caption") or "").strip()
+            ascii_output = str(row.get("ascii_output") or "")
+            if not caption:
+                excluded["empty_caption"] += 1
+                continue
+            if not ascii_output.strip():
+                excluded["empty_ascii"] += 1
+                continue
+            provenance = row.get("provenance") or {}
+            source_key = str(provenance.get("source_item_id") or row.get("id"))
+            style = str(row.get("style") or style_for_category(category))
+            records.append(
+                SampleRecord(
+                    id=str(row["id"]),
+                    category=category,
+                    caption=caption,
+                    source_image=str(row.get("source_image") or ""),
+                    source_key=source_key,
+                    ascii_output=ascii_output,
+                    style=style,
+                )
+            )
+    return records, excluded
+
+
 def split_sample_indices(
     records: list[SampleRecord], *, val_fraction: float, seed: int
 ) -> tuple[list[int], list[int]]:
@@ -131,9 +219,25 @@ def encode_dataset(
     cols: int,
     rows: int,
     caption_max_len: int,
+    mode: str = "image_caption",
+    style_vocab: dict[str, int] | None = None,
 ) -> EncodedData:
+    if mode not in ("image_caption", "text_style"):
+        raise ValueError(f"unknown conditioning mode {mode!r}")
     vocab = build_caption_vocab([records[i].caption for i in train_idx] or [r.caption for r in records])
-    images = torch.stack([_prepare_image(record.source_image, cols, rows) for record in records])
+    images: torch.Tensor | None = None
+    styles: torch.Tensor | None = None
+    style_tags: list[str] = []
+    style_map: dict[str, int] = {}
+    if mode == "text_style":
+        style_tags = [record_style(record) for record in records]
+        style_map = dict(style_vocab) if style_vocab is not None else build_style_vocab(style_tags)
+        missing = sorted({tag for tag in style_tags if tag not in style_map})
+        if missing:
+            raise ValueError(f"style tags missing from style_vocab: {missing[:5]}")
+        styles = torch.tensor([style_map[tag] for tag in style_tags], dtype=torch.long)
+    else:
+        images = torch.stack([_prepare_image(record.source_image, cols, rows) for record in records])
     captions = torch.tensor(
         [encode_caption(record.caption, vocab, caption_max_len) for record in records], dtype=torch.long
     )
@@ -149,7 +253,19 @@ def encode_dataset(
         targets_text=[grid_to_text(lines) for lines in grid_rows],
         source_keys=[record.source_key for record in records],
         vocab=vocab,
+        styles=styles,
+        style_tags=style_tags,
+        style_vocab=style_map,
     )
+
+
+def batch_logits(model: AsciiGPT, data: EncodedData, batch: torch.Tensor) -> torch.Tensor:
+    """Run one batch through the conditioning mode the model was built for."""
+    if model.config.conditioning == "text_style":
+        if data.styles is None:
+            raise RuntimeError("text_style model needs data.styles")
+        return model(None, data.captions[batch], data.targets[batch], style_ids=data.styles[batch])
+    return model(data.images[batch], data.captions[batch], data.targets[batch])
 
 
 def _loss_and_accuracy(logits: torch.Tensor, targets: torch.Tensor) -> tuple[torch.Tensor, float, float]:
@@ -194,10 +310,8 @@ def train_epochs(
         for start_i in range(0, len(order), batch_size):
             batch_indices = [train_idx[position] for position in order[start_i : start_i + batch_size]]
             batch = torch.tensor(batch_indices, dtype=torch.long)
-            images = data.images[batch]
-            captions = data.captions[batch]
             targets = data.targets[batch]
-            logits = model(images, captions, targets)
+            logits = batch_logits(model, data, batch)
             loss, char_acc, _ = _loss_and_accuracy(logits, targets)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -219,7 +333,7 @@ def train_epochs(
             with torch.no_grad():
                 for start_i in range(0, len(val_idx), batch_size):
                     batch = torch.tensor(val_idx[start_i : start_i + batch_size], dtype=torch.long)
-                    logits = model(data.images[batch], data.captions[batch], data.targets[batch])
+                    logits = batch_logits(model, data, batch)
                     loss, char_acc, ink_acc = _loss_and_accuracy(logits, data.targets[batch])
                     losses.append(float(loss.item()))
                     accs.append(char_acc)
@@ -278,10 +392,23 @@ def _write_sample_outputs(
         return []
     batch = torch.tensor(sample_indices, dtype=torch.long)
     generator = torch.Generator().manual_seed(seed)
-    generated = model.generate(
-        data.images[batch], data.captions[batch], temperature=temperature, top_k=top_k, generator=generator
-    )
-    greedy = model.generate(data.images[batch], data.captions[batch], temperature=0.0)
+    if model.config.conditioning == "text_style":
+        if data.styles is None:
+            raise RuntimeError("text_style model needs data.styles")
+        generated = model.generate(
+            None,
+            data.captions[batch],
+            style_ids=data.styles[batch],
+            temperature=temperature,
+            top_k=top_k,
+            generator=generator,
+        )
+        greedy = model.generate(None, data.captions[batch], style_ids=data.styles[batch], temperature=0.0)
+    else:
+        generated = model.generate(
+            data.images[batch], data.captions[batch], temperature=temperature, top_k=top_k, generator=generator
+        )
+        greedy = model.generate(data.images[batch], data.captions[batch], temperature=0.0)
     samples: list[dict[str, Any]] = []
     for position, index in enumerate(sample_indices):
         lines = decode_grid(generated[position], rows, cols)
@@ -294,19 +421,20 @@ def _write_sample_outputs(
         generated_path.write_text(text + "\n", encoding="utf-8")
         target_path.write_text(data.targets_text[index] + "\n", encoding="utf-8")
         greedy_path.write_text(greedy_text + "\n", encoding="utf-8")
-        samples.append(
-            {
-                "id": data.ids[index],
-                "category": data.categories[index],
-                "caption": data.captions_raw[index],
-                "generated_path": str(generated_path),
-                "target_path": str(target_path),
-                "greedy_path": str(greedy_path),
-                "generated": text,
-                "target": data.targets_text[index],
-                "greedy": greedy_text,
-            }
-        )
+        sample: dict[str, Any] = {
+            "id": data.ids[index],
+            "category": data.categories[index],
+            "caption": data.captions_raw[index],
+            "generated_path": str(generated_path),
+            "target_path": str(target_path),
+            "greedy_path": str(greedy_path),
+            "generated": text,
+            "target": data.targets_text[index],
+            "greedy": greedy_text,
+        }
+        if data.style_tags:
+            sample["style"] = data.style_tags[index]
+        samples.append(sample)
     return samples
 
 
@@ -319,6 +447,7 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         f"- Model: {report['config']['preset']} preset, {report['parameter_count']:,} parameters",
         f"- Grid: {report['config']['grid_cols']}x{report['config']['grid_rows']} cells, "
         f"{report['config']['n_layers']} layers, d_model={report['config']['d_model']}",
+        f"- Conditioning mode: `{report.get('mode', report['config'].get('conditioning', 'image_caption'))}`",
         f"- Dataset rows used: {report['records_used']} ({report['train_count']} train / {report['val_count']} val)",
         f"- Categories: {report['category_counts']}",
         f"- Excluded rows: {report['excluded']}",
@@ -383,36 +512,54 @@ def run_training(
     limit: int | None,
     overwrite: bool,
     command: str,
+    mode: str = "image_caption",
+    categories: list[str] | None = None,
     log: Any = print,
 ) -> dict[str, Any]:
+    if mode not in ("image_caption", "text_style"):
+        raise ValueError(f"unknown conditioning mode {mode!r}")
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
     out_path = Path(out_path)
     if out_path.exists() and not overwrite:
         raise FileExistsError(f"{out_path} exists; training never overwrites checkpoints (pass --overwrite)")
-    records, excluded = load_accepted_records(dataset, repo_root)
+    if mode == "text_style":
+        records, excluded = load_style_records(dataset, repo_root, categories=categories)
+    else:
+        records, excluded = load_accepted_records(dataset, repo_root)
     if limit is not None:
         records = records[:limit]
     if len(records) < 2:
+        need = "accepted rows with captions and ASCII art" if mode == "text_style" else "accepted rows with source images"
         raise RuntimeError(
-            f"need at least 2 accepted rows with source images to train, found {len(records)}; "
-            f"excluded={excluded}"
+            f"need at least 2 {need} to train, found {len(records)}; excluded={excluded}"
         )
     train_idx, val_idx = split_sample_indices(records, val_fraction=val_fraction, seed=seed)
+    style_vocab: dict[str, int] = {}
+    if mode == "text_style":
+        style_vocab = build_style_vocab(
+            [record_style(records[i]) for i in train_idx] or [record_style(record) for record in records]
+        )
+        config.style_vocab_size = len(style_vocab)
+    config.conditioning = mode
     data = encode_dataset(
         records,
         train_idx,
         cols=config.grid_cols,
         rows=config.grid_rows,
         caption_max_len=config.caption_max_len,
+        mode=mode,
+        style_vocab=style_vocab if mode == "text_style" else None,
     )
     config.vocab_size = len(data.vocab)
     model = AsciiGPT(config)
     log(
-        f"training ASCII-GPT {config.preset}: {model.parameter_count():,} params, "
-        f"{len(records)} image+caption rows ({len(train_idx)} train / {len(val_idx)} val), "
+        f"training ASCII-GPT {config.preset} [{mode}]: {model.parameter_count():,} params, "
+        f"{len(records)} {'text/style' if mode == 'text_style' else 'image+caption'} rows "
+        f"({len(train_idx)} train / {len(val_idx)} val), "
         f"grid {config.grid_cols}x{config.grid_rows}, vocab {len(data.vocab)}"
+        + (f", styles {data.style_vocab}" if mode == "text_style" else "")
     )
     training = train_epochs(
         model,
@@ -446,6 +593,7 @@ def run_training(
         "model_state": model.state_dict(),
         "config": config.to_dict(),
         "vocab": data.vocab,
+        "style_vocab": data.style_vocab if mode == "text_style" else {},
         "epochs": epochs,
         "steps": training["steps"],
         "history": training["history"],
@@ -465,6 +613,14 @@ def run_training(
         "parameter_count": model.parameter_count(),
         "hardware": _hardware_summary(),
         "dataset": str(dataset),
+        "mode": mode,
+        "categories_filter": categories,
+        "style_vocab": data.style_vocab if mode == "text_style" else {},
+        "style_counts": (
+            {tag: data.style_tags.count(tag) for tag in sorted(set(data.style_tags))}
+            if data.style_tags
+            else {}
+        ),
         "records_used": len(records),
         "train_count": len(train_idx),
         "val_count": len(val_idx),
@@ -491,7 +647,11 @@ def run_training(
             "greedy_also_saved": True,
         },
         "samples": [
-            {key: sample[key] for key in ("id", "category", "caption", "generated_path", "target_path", "greedy_path")}
+            {
+                key: sample[key]
+                for key in ("id", "category", "style", "caption", "generated_path", "target_path", "greedy_path")
+                if key in sample
+            }
             for sample in samples
         ],
     }

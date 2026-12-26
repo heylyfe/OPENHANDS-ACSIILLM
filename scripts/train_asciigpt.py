@@ -5,12 +5,25 @@ The default `tiny` preset is CPU-friendly (~0.3-0.5M parameters) and predicts
 an image+caption-conditioned ASCII character grid (48x24 by default). It is a
 working training-loop baseline, not the proposed 500M model.
 
-Example:
+Two conditioning modes share the same model class and training loop, chosen by
+one flag (``--mode``):
+
+- ``image_caption`` (default): source image + caption -> ASCII grid.
+- ``text_style``: caption + style tag only -> ASCII grid. Use this for rows
+  without source images, such as the human line_art corpus.
+
+Example (image+caption):
     python scripts/train_asciigpt.py \
       --dataset data/dataset/accepted.jsonl \
       --out data/checkpoints/asciigpt_tiny_001.pt \
       --report-dir data/reports/asciigpt/001-tiny-baseline \
       --preset tiny --epochs 12 --batch-size 8 --lr 0.003 --seed 1337
+
+Example (text/style on line art):
+    python scripts/train_asciigpt.py --mode text_style --categories line_art \
+      --dataset data/dataset/accepted.jsonl \
+      --out data/checkpoints/asciigpt_lineart_text.pt \
+      --report-dir data/reports/asciigpt/lineart-text --epochs 1
 
 Smoke test on a tiny synthetic batch:
     python scripts/train_asciigpt.py --smoke
@@ -36,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dataset", default=str(ROOT / "data/dataset/accepted.jsonl"))
     parser.add_argument("--out", default=str(ROOT / "data/checkpoints/asciigpt_tiny.pt"))
     parser.add_argument("--report-dir", default=str(ROOT / "data/reports/asciigpt/tiny"))
+    parser.add_argument("--mode", choices=["image_caption", "text_style"], default="image_caption")
+    parser.add_argument("--categories", default="", help="comma-separated category filter (text_style mode)")
     parser.add_argument("--preset", choices=["tiny", "small"], default="tiny")
     parser.add_argument("--grid-cols", type=int, default=None)
     parser.add_argument("--grid-rows", type=int, default=None)
@@ -73,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
             "n_layers": args.n_layers,
             "n_heads": args.n_heads,
             "dim_feedforward": args.dim_feedforward,
+            "conditioning": args.mode,
         }
         config = config_for_preset(args.preset, **overrides)
         run_training(
@@ -93,6 +109,8 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             overwrite=args.overwrite,
             command=command,
+            mode=args.mode,
+            categories=[part.strip() for part in args.categories.split(",") if part.strip()] or None,
         )
     except (FileExistsError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
