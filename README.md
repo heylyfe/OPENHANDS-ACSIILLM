@@ -49,6 +49,7 @@ Start with [docs/dataset-pipeline.md](docs/dataset-pipeline.md). The portrait ex
 | 008 | [Portrait fine-tune](docs/portrait-finetune.md) | Complete (rejected) | Three strategies, 43 curated portraits, nine held out. Best run (v5) reached +0.0205 composite, 6/9 wins, but the CI crossed zero and edge F1 fell 0.045. The eye agrees with the CI: tone up, structure down. Release stays the face converter; bulk face generation stays gated. |
 | 009 | Captioned dataset growth | Complete | Source pool grown to 258 manifest rows and 213 accepted rows, all with hand-written captions: 34 face, 35 general_object, 74 detailed_shading, 70 line_art (67 from the pinned SVE revision, CC BY-NC 4.0 research_only, plus 3 project drawings). |
 | 010 | [Portrait fine-tune v9](docs/portrait-finetune.md) | Complete (rejected) | 61 portraits (49 train / 12 held out), no-fade teacher, `inverse_sqrt` loss. Best snapshot step 75: composite +0.0402, wins 10/12, but 95% CI -0.0015 to +0.0900 and edge F1 -0.0172. Student matches the teacher ceiling; v10 tries edge-cell loss weighting. |
+| 011 | [Portrait fine-tune v10](docs/portrait-finetune.md) | Complete (rejected) | Same split and teacher as v9 with `inverse_sqrt_edge` contour-cell weighting. Best snapshot step 100: composite 0.3598, edge F1 0.619, both below v9; not benchmarked. v11 adds a differentiable brightness-gradient loss term. |
 
 ## Adding a run
 

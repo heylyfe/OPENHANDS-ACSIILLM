@@ -206,6 +206,16 @@ on the teacher ceiling. A teacher sweep over `edge_sensitivity`, `edge_sigma`,
 0.6270 to 0.6312, still below the released 0.6475. v10 therefore adds an edge-cell loss
 weighting (`inverse_sqrt_edge`) that up-weights contour cells of the teacher grid.
 
+### 4.8 v10: edge-cell loss weighting (still a fail)
+
+v10 kept the v9 split and no-fade teacher, and switched the loss to
+`inverse_sqrt_edge` (2x weight on teacher contour cells, mean weight 1.0).
+125 steps took 634 s; validation accuracy peaked at step 100 (0.8657). Snapshot
+scores on the 12 held-out portraits were best at step 100: composite 0.3598, edge
+F1 0.619, tone +0.330, SSIM 0.395. That is below v9's step 75 on composite
+(0.3634) and edge F1 (0.630), so the extra contour-cell weighting did not help;
+no benchmark was needed to reject it.
+
 ## 5. What went wrong first
 
 - **Validation leakage.** v1 built its train and validation caches from one file,
