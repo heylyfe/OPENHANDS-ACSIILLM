@@ -31,3 +31,19 @@ def test_teacher_mode_overrides_reach_the_cache_fingerprint(tmp_path):
     assert npz.name == "portrait_cache_train_128c.npz"
     assert meta.name == "portrait_cache_train_128c.json"
     assert cache_paths(tmp_path, 128, "val")[0].name != npz.name
+
+
+def test_cache_paths_separate_different_corpora(tmp_path):
+    """Two runs over different portrait sets must not share a cache file.
+
+    The npz is read lazily, so a run that started earlier keeps decompressing
+    from the file mid-training; a later run over a different corpus rewriting the
+    same path surfaced as BadZipFile at step 175 of a real run.
+    """
+    from asciigpt.asciinet.finetune import cache_paths
+
+    first = cache_paths(tmp_path, 128, "train", "aaaa1111bbbb")
+    second = cache_paths(tmp_path, 128, "train", "cccc2222dddd")
+    assert first[0] != second[0]
+    assert first[0] == cache_paths(tmp_path, 128, "train", "aaaa1111bbbb")[0]
+    assert first[0].stem.startswith("portrait_cache_train_128c_")

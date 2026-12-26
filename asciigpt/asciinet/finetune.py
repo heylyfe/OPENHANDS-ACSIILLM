@@ -102,13 +102,20 @@ def pool_text(text: str, rows: int, cols: int, charset: str) -> str:
     return "\n".join(out)
 
 
-def cache_paths(cache_dir: str | Path, cols: int, split: str) -> tuple[Path, Path]:
-    """Cache files are per split: train and val must never share a file."""
+def cache_paths(
+    cache_dir: str | Path, cols: int, split: str, fingerprint: str | None = None
+) -> tuple[Path, Path]:
+    """Cache files are per split and per corpus.
+
+    The corpus is part of the name because a run reads its cache lazily: several
+    steps in, ``train_data["ids"]`` is still decompressing from the file. Two
+    runs over different portrait sets sharing one path let the later run rewrite
+    the file under the earlier one, which surfaces much later as a BadZipFile.
+    """
     cache_dir = Path(cache_dir)
-    return (
-        cache_dir / f"portrait_cache_{split}_{cols}c.npz",
-        cache_dir / f"portrait_cache_{split}_{cols}c.json",
-    )
+    suffix = f"_{fingerprint[:12]}" if fingerprint else ""
+    stem = f"portrait_cache_{split}_{cols}c{suffix}"
+    return cache_dir / f"{stem}.npz", cache_dir / f"{stem}.json"
 
 
 def build_cache(
@@ -126,7 +133,6 @@ def build_cache(
     repo_root = Path(config.repo_root)
     core, model_mod, neural, pipeline = _upstream(repo_root)
     cache_dir = ensure_dir(cache_dir)
-    cache_path, meta_path = cache_paths(cache_dir, cols, split)
     fingerprint = config_hash(
         {
             "ids": [item.id for item in items],
@@ -137,6 +143,7 @@ def build_cache(
             "teacher": teacher_options,
         }
     )
+    cache_path, meta_path = cache_paths(cache_dir, cols, split, fingerprint)
     if cache_path.exists() and meta_path.exists() and not force:
         meta = json.loads(meta_path.read_text())
         if meta.get("fingerprint") != fingerprint:

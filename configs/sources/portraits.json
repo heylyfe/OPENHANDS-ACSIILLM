@@ -164,6 +164,81 @@
       "query": "Harry S. Truman official portrait photograph",
       "pick": 1,
       "notes": "former US president portrait"
+    },
+    {
+      "query": "Marie Curie 1911 photograph portrait",
+      "pick": 2,
+      "notes": "scientist, historical"
+    },
+    {
+      "query": "Nikola Tesla photograph portrait 1890",
+      "pick": 2,
+      "notes": "inventor, sharp features"
+    },
+    {
+      "query": "Frederick Douglass photograph portrait",
+      "pick": 2,
+      "notes": "19th century, beard"
+    },
+    {
+      "query": "Chief Joseph Nez Perce photograph",
+      "pick": 2,
+      "notes": "historical portrait"
+    },
+    {
+      "query": "Sacagawea statue portrait engraving",
+      "pick": 1,
+      "notes": "engraving, line-heavy"
+    },
+    {
+      "query": "Sojourner Truth photograph 1864",
+      "pick": 2,
+      "notes": "19th century, shawl"
+    },
+    {
+      "query": "Winston Churchill Roaring Lion photograph",
+      "pick": 2,
+      "notes": "elderly, heavy set"
+    },
+    {
+      "query": "Virginia Woolf 1927 photograph portrait",
+      "pick": 2,
+      "notes": "writer, soft lighting"
+    },
+    {
+      "query": "Mahatma Gandhi 1931 photograph portrait",
+      "pick": 2,
+      "notes": "elderly, glasses"
+    },
+    {
+      "query": "Amelia Bloomer photograph portrait",
+      "pick": 1,
+      "notes": "19th century dress"
+    },
+    {
+      "query": "Langston Hughes photograph portrait 1936",
+      "pick": 2,
+      "notes": "writer, young face"
+    },
+    {
+      "query": "Rosa Parks 1955 photograph portrait",
+      "pick": 2,
+      "notes": "mid-century portrait"
+    },
+    {
+      "query": "Emperor Meiji photograph portrait",
+      "pick": 2,
+      "notes": "non-western dress"
+    },
+    {
+      "query": "Rabindranath Tagore photograph portrait",
+      "pick": 2,
+      "notes": "elderly, beard, robe"
+    },
+    {
+      "query": "Helen Keller photograph portrait 1904",
+      "pick": 2,
+      "notes": "young woman"
     }
   ]
 }
