@@ -69,7 +69,7 @@ def test_process_candidate_records_licence_and_revision(tmp_path, monkeypatch):
     assert item.extra["commons_file_sha1"] == "0123456789abcdef0123456789abcdef01234567"
     assert item.extra["sha256"] == "deadbeef"
     # The manifest path must be repo-relative style, not crash outside ROOT.
-    assert item.path.endswith("portrait_Example_jpg.jpg")
+    assert item.path.endswith("images/Example_jpg.jpg")
 
 
 def test_fetch_info_carries_revision_id(monkeypatch):
