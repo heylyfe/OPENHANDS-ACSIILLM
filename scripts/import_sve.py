@@ -5,20 +5,24 @@ Dataset: p-hoep/ascii-art-sve-10k, revision 6a4f4b75..., CC BY-NC 4.0
 (see experiments/sve-audit/README.md for the audit and the checksum).
 
 Only original (non-augmented) drawings that use printable ASCII and fit the
-canvas are imported. Captions are *not* invented: SVE has no captions. Rows are
-registered with ``caption_state: missing`` and stay out of the exported dataset
-until a caption exists. Pass ``--caption-vlm`` to draft captions by rendering
-each drawing and asking the local VLM; those are flagged for review.
+canvas are imported. SVE's ``description`` column is used as the source
+caption (``caption_source: sve_description``); curated sidecar captions in
+``data/sources/lineart/captions.jsonl`` still win over it. Pass
+``--caption-vlm`` to draft captions with the local VLM instead; those are
+flagged for review. Use ``--all --min-quality 0 --canvas 64x32`` for the full
+12,122-original research-only import.
 
 Usage:
     python scripts/import_sve.py --limit 12
     python scripts/import_sve.py --ids asciitune_6184 apehex_3178
     python scripts/import_sve.py --limit 6 --caption-vlm
+    python scripts/import_sve.py --all --min-quality 0 --canvas 64x32
 
 The manifest row id is ``lineart_sve_<dataset id>``, so a specific drawing can be
 re-imported on a clean checkout with ``--ids``. The pinned revision and the
-dataset id are stored on every row, and captions live in
-``data/sources/lineart/captions.jsonl`` keyed by that id.
+dataset id are stored on every row, and curated captions live in
+``data/sources/lineart/captions.jsonl`` keyed by that id. Those rows are
+marked ``research_only`` (non-redistributable) and must stay out of git.
 """
 
 from __future__ import annotations
@@ -96,6 +100,7 @@ def main() -> int:
     parser.add_argument("--out", default=str(ROOT / "data/sve_lineart"))
     parser.add_argument("--manifest", default=str(ROOT / "data/sources/manifest.jsonl"))
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--all", action="store_true", help="import every matching original (ignores --limit)")
     parser.add_argument("--min-quality", type=int, default=4, help="dataset rating floor (0-5)")
     parser.add_argument("--canvas", default="80x40", help="max canvas as WxH")
     parser.add_argument("--caption-vlm", action="store_true", help="draft captions with the local VLM (flagged)")
@@ -136,7 +141,7 @@ def main() -> int:
             raise SystemExit("VLM captioning requested but transformers/torch are unavailable")
 
     written = 0
-    selected = candidates if args.ids else candidates[: args.limit]
+    selected = candidates if (args.ids or args.all) else candidates[: args.limit]
     for row in selected:
         art = row["ascii_art"]
         score = int(row.get("quality_score") or 0)
@@ -145,8 +150,11 @@ def main() -> int:
         text = safe_ascii(art)
         path = out_dir / f"{item_id}.txt"
         path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-        caption = None
-        provider = None
+        description = " ".join(str(row.get("description") or "").split()) or None
+        caption = description
+        caption_source = "sve_description" if description else None
+        provider = caption_source
+        caption_state = "source_description" if description else "missing"
         if captioner is not None:
             from PIL import Image
 
@@ -162,10 +170,16 @@ def main() -> int:
             result = captioner.caption(context)
             if result:
                 caption, provider = result.text, result.provider
+                caption_source = "vlm"
+                caption_state = "vlm_draft"
+        try:
+            rel_path = str(path.relative_to(ROOT))
+        except ValueError:
+            rel_path = str(path)
         manifest.upsert(
             SourceItem(
                 id=item_id,
-                path=str(path.relative_to(ROOT)),
+                path=rel_path,
                 category="line_art",
                 kind="ascii",
                 license="research_only",
@@ -174,6 +188,7 @@ def main() -> int:
                 source_url=DATASET_URL,
                 rendering_mode="line_art",
                 caption=caption,
+                caption_source=caption_source,
                 notes=f"SVE rating {score}/5",
                 extra={
                     "sve_id": sve_id,
@@ -185,14 +200,17 @@ def main() -> int:
                     "dataset_url": DATASET_URL,
                     "rows": len(text.split("\n")),
                     "cols": max(len(line) for line in text.split("\n")),
-                    "caption_state": "vlm_draft" if caption else "missing",
+                    "caption_state": caption_state,
                     "caption_provider": provider,
                 },
             )
         )
         written += 1
     manifest.save()
-    print(f"imported {written} artworks to {out_dir} (captions: {'vlm draft' if args.caption_vlm else 'none'})")
+    print(
+        f"imported {written} artworks to {out_dir} "
+        f"(captions: {'vlm draft' if args.caption_vlm else 'SVE descriptions'})"
+    )
     print("Non-commercial licence: these rows are marked research_only and must not be redistributed.")
     return 0
 

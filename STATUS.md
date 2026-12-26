@@ -8,48 +8,53 @@ weights stay out of git.
 - Captioned dataset pipeline with four independently configured categories (face,
   general_object, detailed_shading, line_art), per-category quality gates, durable
   manual review and a resumable generate -> validate -> review -> export flow.
-- Dataset grown to 213 accepted rows, all with hand-written captions: 34 face, 35
-  general_object, 74 detailed_shading, 70 line_art.
-- Line art: 67 captioned drawings from the pinned SVE dataset revision (CC BY-NC
-  4.0, research_only) plus 3 project drawings; all 70 pass.
-- General objects: 53 Commons sources fetched with licence and revision, all
-  captioned by eye, 35 pass validation.
-- Detailed shading: 74 Commons sources fetched, all captioned by eye, Grainrad
-  renders all 74 and all pass.
-- Faces: 61 portrait sources with images and captions; released AsciiNet renders
-  all 61, 34 pass validation with curated captions.
-- Portrait fine-tune v1-v10 recorded in `docs/portrait-finetune.md`; none cleared
-  the acceptance rule. v9 came closest (composite +0.0402, 10/12 wins, but 95% CI
-  -0.0015 to +0.0900 crosses zero and edge F1 falls 0.0172). v10 edge-cell loss
-  weighting was worse (composite 0.3598, edge 0.619). v11 running with a
-  differentiable brightness-gradient loss term (`--edge-loss-weight 0.5`).
-- Bugs fixed on the way: printable-ASCII line-art validation and duplicate
-  signature; Commons revision recording/retries and CC BY/BY-SA 2.0-3.0 licence
-  versions; cached DejaVu font fallback for AsciiNet; OpenCV below 5 pin for Haar
-  cascades; contact-sheet font fallback; validate keeps newest regenerated
-  candidate; missing source titles added to fetch configs; teacher options reach
-  the pipeline and cache fingerprint; benchmark scores against the latest run's
-  teacher options; fetch restores missing manifest images by recorded Commons
-  title on a clean checkout.
+- Portrait pool grown to 110 sources with 112 curated caption entries (49 new
+  fetched portraits, all captioned by eye). Recorded held-out split at
+  `data/state/held_out.json`: 50 held-out portraits, 60 training portraits (seed
+  1337). Fine-tune and benchmark use the recorded split; overlap is refused.
+- Human ASCII art importers added, bulk data kept out of git:
+  - Pickapic ASCII (`wendlerc/pickapic-ascii-art-small`, revision `91f84f17...`):
+    licence not stated on the card, imported as `research_only` with provenance.
+    6,858 of 10,000 rows imported (caption length/safety/placeholder, printable
+    ASCII, dimensions, ink and duplicate checks); all 6,858 pass validation.
+  - SVE (`p-hoep/ascii-art-sve-10k`, revision `6a4f4b75...`, CC BY-NC 4.0,
+    `research_only`): all 12,122 originals fitting 64×32 imported with source
+    descriptions as captions; 10,969 accepted after validation (825 duplicate,
+    339 too short, 4 placeholder, 1 too little ink).
+- Local full-manifest validation now has 17,973 accepted rows: 17,830 line_art
+  (6,858 Pickapic + 10,969 SVE + 3 project), 34 face, 35 general_object, 74
+  detailed_shading. Tracked baseline manifest still has 307 source rows and 213
+  accepted rows without research-only imports.
+- Portrait fine-tune v11 was stopped at step 50 when the plan changed (partial
+  snapshots at steps 25/50, val_acc 0.844; no final checkpoint/report). The
+  v-numbered loss-trick line is closed: v9/v10 showed the teacher ceiling.
+- Earlier fixes kept: printable-ASCII line-art validation and duplicate
+  signature; Commons licence versions and search retries; font fallback;
+  validate keeps newest regenerated candidate; teacher options reach pipeline
+  cache and benchmark; fetch restores missing manifest images.
+- Caption precedence fixed: manifest captions are added without overwriting
+  curated sidecars and keep their real caption provider (`sve_description`,
+  `source_caption`) instead of being labelled `human_curated`.
 
 ## Current numbers
 
 | item | value |
 |---|---|
-| tests on main | 92 passing |
-| accepted rows | 213 (34 face, 35 general_object, 74 detailed_shading, 70 line_art) |
-| captions | all 213 accepted rows human_curated, none heuristic/VLM |
-| portrait sources | 61 with images and curated captions |
-| released AsciiNet on the 12 held-out portraits | composite 0.3231, edge F1 0.6475 |
-| best fine-tune so far (v9 step 75, 12 held out) | composite 0.3634 (+0.0402), wins 10/12, CI -0.0015 to +0.0900, edge F1 0.6303 (-0.0172): loss |
-| clean checkout | setup, fetch (incl. restore missing), SVE import, line-art generate/validate, review merge, export and splits verified so far |
+| tests on main | 102 passing |
+| tracked baseline accepted rows | 213 (34 face, 35 general_object, 74 detailed_shading, 70 line_art) |
+| local full accepted rows (incl. research-only imports) | 17,973 (34 face, 35 general_object, 74 detailed_shading, 17,830 line_art) |
+| portrait sources / curated caption entries | 110 / 112 |
+| held-out portraits / training portraits | 50 / 60 recorded in `data/state/held_out.json` |
+| Pickapic accepted / imported | 6,858 / 6,858 (of 10,000 scanned) |
+| SVE accepted / imported | 10,969 / 12,137 rows in manifest (12,122 fit 64×32 plus 15 earlier 80×40) |
+| clean checkout | earlier full line-art/review/export test at cbdd597; full four-category rerun pending |
 
 ## Next
 
-1. Let v11 finish; score snapshots on the 12 held-out portraits and benchmark the
-   best checkpoint under the pre-registered rule (composite +0.02, win rate 0.6,
-   CI excluding zero, edge F1 not falling) plus the eye check.
-2. If a run wins, re-benchmark the face converter against the released one and
-   say in plain words whether bulk face generation can be ungated.
-3. Finish the clean-checkout run for all four categories (generate, validate,
-   review with saved decisions, export, splits).
+1. Build the small ASCII-GPT baseline training script (image + caption -> ASCII),
+   smoke test on a synthetic batch, then a short real run on the accepted dataset
+   with checkpoints outside git and an experiment log entry.
+2. Multi-caption support and teacher weakness/better-teacher documentation.
+3. Full clean-checkout pipeline rerun for all four categories (fetch, generate,
+   validate, review with saved decisions, export, splits).
+4. Delete temporary deploy key `174528034` and local SSH files when done.
