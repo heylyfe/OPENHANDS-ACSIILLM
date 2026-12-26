@@ -77,6 +77,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="patch window radius each cell may attend to for masked_cell (default 1)",
     )
+    parser.add_argument(
+        "--image-preprocessing",
+        choices=["matched", "legacy"],
+        default="matched",
+        help=(
+            "matched = stored converter crop + grayscale (default); "
+            "legacy = raw RGB used by old checkpoints"
+        ),
+    )
     parser.add_argument("--categories", default="", help="comma-separated category filter (text_style mode)")
     parser.add_argument(
         "--split-file",
@@ -187,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
             "patch_size": args.patch_size,
             "patch_dim": args.patch_dim,
             "patch_window": args.patch_window,
+            "image_preprocessing": args.image_preprocessing,
         }
         config = config_for_preset(args.preset, **overrides)
         run_training(

@@ -100,8 +100,18 @@ def evaluate_model_on_rows(
         missing = [row.get("id") for row in rows if not row.get("image_path")]
         if missing:
             raise ValueError(f"image_caption rows need image_path: {missing[:3]}")
+        preprocessing = getattr(config, "image_preprocessing", "legacy")
         images = torch.stack(
-            [_prepare_image(str(row["image_path"]), config.grid_cols, config.grid_rows) for row in rows]
+            [
+                _prepare_image(
+                    str(row["image_path"]),
+                    config.grid_cols,
+                    config.grid_rows,
+                    crop_box=row_crop_box(row),
+                    preprocessing=preprocessing,
+                )
+                for row in rows
+            ]
         )
     else:
         style_map = style_vocab or config_style_vocab_from_rows(rows)
@@ -166,6 +176,18 @@ def evaluate_model_on_rows(
         "confidence_threshold": confidence_threshold,
         "seed": seed,
     }
+
+
+def row_crop_box(row: dict[str, Any]) -> tuple[int, int, int, int] | None:
+    """Crop box stored with an evaluation row (top-level or under crop)."""
+    box = row.get("crop_box")
+    if box is None:
+        crop = row.get("crop")
+        if isinstance(crop, dict):
+            box = crop.get("crop_box")
+    if isinstance(box, (list, tuple)) and len(box) == 4:
+        return tuple(int(value) for value in box)  # type: ignore[return-value]
+    return None
 
 
 def config_style_vocab_from_rows(rows: list[dict[str, Any]]) -> dict[str, int]:

@@ -59,6 +59,7 @@ class SampleRecord:
     source_key: str
     ascii_output: str
     style: str = ""
+    crop_box: tuple[int, int, int, int] | None = None
 
 
 @dataclass
@@ -118,6 +119,11 @@ def load_accepted_records(dataset_path: str | Path, repo_root: str | Path) -> tu
                 continue
             provenance = row.get("provenance") or {}
             source_key = str(provenance.get("source_item_id") or source_image)
+            crop_info = provenance.get("crop") or {}
+            raw_box = crop_info.get("crop_box") if isinstance(crop_info, dict) else None
+            crop_box: tuple[int, int, int, int] | None = None
+            if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
+                crop_box = tuple(int(value) for value in raw_box)  # type: ignore[assignment]
             records.append(
                 SampleRecord(
                     id=str(row["id"]),
@@ -126,6 +132,7 @@ def load_accepted_records(dataset_path: str | Path, repo_root: str | Path) -> tu
                     source_image=str(image_path),
                     source_key=source_key,
                     ascii_output=str(row.get("ascii_output") or ""),
+                    crop_box=crop_box,
                 )
             )
     return records, excluded
@@ -245,9 +252,45 @@ def split_by_recorded_ids(
     return train_idx, val_idx
 
 
-def _prepare_image(path: str, cols: int, rows: int) -> torch.Tensor:
+def _apply_crop_box(
+    rgb: np.ndarray, crop_box: tuple[int, int, int, int] | list[int] | None
+) -> np.ndarray:
+    if not crop_box:
+        return rgb
+    height, width = rgb.shape[:2]
+    x, y, box_w, box_h = (int(value) for value in crop_box)
+    x0 = max(0, min(x, width - 1))
+    y0 = max(0, min(y, height - 1))
+    x1 = max(x0 + 1, min(width, x + box_w))
+    y1 = max(y0 + 1, min(height, y + box_h))
+    return rgb[y0:y1, x0:x1]
+
+
+def _prepare_image(
+    path: str,
+    cols: int,
+    rows: int,
+    *,
+    crop_box: tuple[int, int, int, int] | list[int] | None = None,
+    preprocessing: str = "legacy",
+) -> torch.Tensor:
+    """Load one image for a model.
+
+    ``legacy`` keeps the old raw uncropped RGB path used by old checkpoints.
+    ``matched`` applies the stored converter crop and converts to grayscale,
+    which is the image the AsciiNet/Grainrad targets were generated from.
+    """
+    if preprocessing not in ("legacy", "matched"):
+        raise ValueError(
+            f"unknown image_preprocessing {preprocessing!r}; expected 'legacy' or 'matched'"
+        )
     rgb = load_image_rgb(path)
-    image = Image.fromarray(rgb).convert("RGB").resize((cols, rows), Image.Resampling.BILINEAR)
+    if preprocessing == "matched":
+        rgb = _apply_crop_box(rgb, crop_box)
+        image = Image.fromarray(rgb).convert("L").convert("RGB")
+    else:
+        image = Image.fromarray(rgb).convert("RGB")
+    image = image.resize((cols, rows), Image.Resampling.BILINEAR)
     array = np.asarray(image, dtype=np.float32) / 127.5 - 1.0
     return torch.from_numpy(array).permute(2, 0, 1).contiguous()
 
@@ -262,6 +305,7 @@ def encode_dataset(
     mode: str = "image_caption",
     style_vocab: dict[str, int] | None = None,
     use_pad_token: bool = False,
+    image_preprocessing: str = "matched",
 ) -> EncodedData:
     if mode not in ("image_caption", "text_style"):
         raise ValueError(f"unknown conditioning mode {mode!r}")
@@ -278,7 +322,18 @@ def encode_dataset(
             raise ValueError(f"style tags missing from style_vocab: {missing[:5]}")
         styles = torch.tensor([style_map[tag] for tag in style_tags], dtype=torch.long)
     else:
-        images = torch.stack([_prepare_image(record.source_image, cols, rows) for record in records])
+        images = torch.stack(
+            [
+                _prepare_image(
+                    record.source_image,
+                    cols,
+                    rows,
+                    crop_box=record.crop_box,
+                    preprocessing=image_preprocessing,
+                )
+                for record in records
+            ]
+        )
     captions = torch.tensor(
         [encode_caption(record.caption, vocab, caption_max_len) for record in records], dtype=torch.long
     )
@@ -793,6 +848,7 @@ def run_training(
         mode=mode,
         style_vocab=style_vocab if mode == "text_style" else None,
         use_pad_token=config.use_pad_token,
+        image_preprocessing=config.image_preprocessing,
     )
     config.vocab_size = len(data.vocab)
     model = AsciiGPT(config)
@@ -847,11 +903,14 @@ def run_training(
             "dim_feedforward", "caption_dim", "caption_max_len",
             "caption_encoder", "use_pad_token", "style_vocab_size",
             "decoder", "patch_size", "patch_dim", "patch_window",
+            "image_preprocessing",
         ):
-            if field == "decoder" and field not in saved_config:
-                saved_value = "causal"  # old snapshots predate the decoder field
-            elif field in saved_config:
+            if field in saved_config:
                 saved_value = saved_config[field]
+            elif field == "decoder":
+                saved_value = "causal"  # old snapshots predate the decoder field
+            elif field == "image_preprocessing":
+                saved_value = "legacy"  # old snapshots used raw RGB
             else:
                 continue
             if getattr(config, field) != saved_value:

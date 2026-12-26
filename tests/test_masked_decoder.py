@@ -148,8 +148,10 @@ def test_legacy_config_without_decoder_loads_causal_checkpoint():
     assert causal.patch_encoder is None
     payload = config.to_dict()
     payload.pop("decoder")
+    payload.pop("image_preprocessing")
     restored_config = AsciiGPTConfig.from_dict(payload)
     assert restored_config.decoder == "causal"
+    assert restored_config.image_preprocessing == "legacy"
     restored = AsciiGPT(restored_config)
     restored.load_state_dict(causal.state_dict(), strict=True)
     assert restored.parameter_count() == causal.parameter_count()
@@ -271,13 +273,56 @@ def test_cli_exposes_decoder_and_patch_flags():
     assert defaults.patch_size is None
     assert defaults.patch_dim is None
     assert defaults.patch_window is None
+    assert defaults.image_preprocessing == "matched"
     args = parser.parse_args(
-        ["--decoder", "causal", "--patch-size", "4", "--patch-dim", "32", "--patch-window", "2"]
+        [
+            "--decoder", "causal", "--patch-size", "4", "--patch-dim", "32",
+            "--patch-window", "2", "--image-preprocessing", "legacy",
+        ]
     )
     assert args.decoder == "causal"
     assert args.patch_size == 4
     assert args.patch_dim == 32
     assert args.patch_window == 2
+    assert args.image_preprocessing == "legacy"
+
+
+def test_matched_image_preprocessing_uses_stored_crop_and_grayscale(tmp_path):
+    from asciigpt.asciigpt_eval import row_crop_box
+    from asciigpt.train_gpt import _prepare_image, load_accepted_records
+
+    image = Image.new("RGB", (12, 8), (0, 0, 0))
+    pixels = image.load()
+    for y in range(8):
+        for x in range(12):
+            pixels[x, y] = (255, 0, 0) if x >= 6 else (0, 0, 255)
+    image.save(tmp_path / "split.png")
+    raw = _prepare_image(str(tmp_path / "split.png"), 4, 2, preprocessing="legacy")
+    assert not torch.allclose(raw[0], raw[2])
+    matched = _prepare_image(
+        str(tmp_path / "split.png"), 4, 2, crop_box=(6, 0, 6, 8), preprocessing="matched"
+    )
+    # Cropped to the red right half and converted to grayscale (R=G=B channels).
+    assert torch.allclose(matched[0], matched[1]) and torch.allclose(matched[1], matched[2])
+    assert torch.allclose(raw, _prepare_image(str(tmp_path / "split.png"), 4, 2))
+
+    rows = [
+        {
+            "id": "row_a",
+            "category": "face",
+            "caption": "a face",
+            "ascii_output": "@@\n@@",
+            "source_image": "split.png",
+            "provenance": {"source_item_id": "src_a", "crop": {"crop_box": [6, 0, 6, 8]}},
+        }
+    ]
+    dataset = tmp_path / "rows.jsonl"
+    dataset.write_text(json.dumps(rows[0]) + "\n", encoding="utf-8")
+    records, _ = load_accepted_records(dataset, tmp_path)
+    assert records[0].crop_box == (6, 0, 6, 8)
+    assert row_crop_box({"crop": {"crop_box": [1, 2, 3, 4]}}) == (1, 2, 3, 4)
+    assert row_crop_box({"crop_box": [5, 6, 7, 8]}) == (5, 6, 7, 8)
+    assert row_crop_box({}) is None
 
 
 def test_eval_script_lineart_task_rows_and_parser(tmp_path):

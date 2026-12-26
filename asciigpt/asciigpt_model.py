@@ -92,6 +92,7 @@ class AsciiGPTConfig:
     patch_size: int = 3
     patch_dim: int = 48
     patch_window: int = 1
+    image_preprocessing: str = "matched"  # matched | legacy (raw RGB, old checkpoints)
 
     @property
     def n_cells(self) -> int:
@@ -104,9 +105,12 @@ class AsciiGPTConfig:
     def from_dict(cls, payload: dict[str, Any]) -> "AsciiGPTConfig":
         known = {f for f in cls.__dataclass_fields__}
         values = {k: v for k, v in payload.items() if k in known}
-        # Old checkpoints predate the decoder field; they are causal models.
+        # Old checkpoints predate the decoder field; they are causal models
+        # that were trained on raw uncropped RGB images.
         if "decoder" not in payload:
             values["decoder"] = "causal"
+        if "image_preprocessing" not in payload:
+            values["image_preprocessing"] = "legacy"
         return cls(**values)
 
 
