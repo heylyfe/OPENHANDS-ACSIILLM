@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from asciigpt.sources import LICENSES, SourceItem, SourceManifest  # noqa: E402
+from asciigpt.utils import relative_to  # noqa: E402
 
 USER_AGENT = "ascii-llm-dataset-pipeline/0.2 (https://github.com/heylyfe/OPENHANDS-ACSIILLM; research)"
 API = "https://commons.wikimedia.org/w/api.php"
@@ -82,8 +83,10 @@ def fetch_info(title: str, width: int) -> dict:
     data = api_get(
         {
             "action": "query",
-            "prop": "imageinfo",
-            "iiprop": "url|mime|extmetadata|size",
+            "prop": "imageinfo|revisions",
+            "iiprop": "url|mime|extmetadata|size|timestamp|sha1",
+            "rvprop": "ids|timestamp",
+            "rvlimit": "1",
             "iiurlwidth": str(width),
             "titles": f"File:{title}" if not title.lower().startswith("file:") else title,
         }
@@ -92,6 +95,9 @@ def fetch_info(title: str, width: int) -> dict:
     for page in pages.values():
         info = (page.get("imageinfo") or [None])[0]
         if info:
+            revision = (page.get("revisions") or [{}])[0]
+            info["revid"] = revision.get("revid")
+            info["revision_timestamp"] = revision.get("timestamp")
             return info
     raise LookupError(f"no imageinfo for {title}")
 
@@ -106,8 +112,10 @@ def search_files(query: str, width: int, limit: int = 8) -> list[tuple[str, dict
             "gsrsearch": query,
             "gsrnamespace": "6",
             "gsrlimit": str(limit),
-            "prop": "imageinfo",
-            "iiprop": "url|mime|extmetadata|size",
+            "prop": "imageinfo|revisions",
+            "iiprop": "url|mime|extmetadata|size|timestamp|sha1",
+            "rvprop": "ids|timestamp",
+            "rvlimit": "1",
             "iiurlwidth": str(width),
         }
     )
@@ -116,6 +124,9 @@ def search_files(query: str, width: int, limit: int = 8) -> list[tuple[str, dict
     for page in sorted(pages.values(), key=lambda p: p.get("index", 0)):
         info = (page.get("imageinfo") or [None])[0]
         if info:
+            revision = (page.get("revisions") or [{}])[0]
+            info["revid"] = revision.get("revid")
+            info["revision_timestamp"] = revision.get("timestamp")
             out.append((page["title"], info))
     return out
 
@@ -173,7 +184,7 @@ def process_candidate(
     manifest.upsert(
         SourceItem(
             id=item_id,
-            path=str(dest.relative_to(ROOT)),
+            path=relative_to(dest, ROOT),
             category=category,
             kind="image",
             license=licence,
@@ -181,7 +192,15 @@ def process_candidate(
             attribution=attribution,
             source_url=info.get("descriptionurl"),
             notes=notes or description,
-            extra={"commons_title": title, "sha256": digest, "license_short": short},
+            extra={
+                "commons_title": title,
+                "sha256": digest,
+                "license_short": short,
+                "commons_revid": info.get("revid"),
+                "commons_revision_timestamp": info.get("revision_timestamp"),
+                "commons_file_timestamp": info.get("timestamp"),
+                "commons_file_sha1": info.get("sha1"),
+            },
         )
     )
     return line
