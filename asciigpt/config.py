@@ -60,6 +60,8 @@ DEFAULTS: dict[str, Any] = {
             "cc0",
             "cc_by_4_0",
             "cc_by_sa_4_0",
+            "cc_by_nc_sa_4_0",
+            "agpl_3_0",
             "project_authored",
             "user_owned",
             "research_only",

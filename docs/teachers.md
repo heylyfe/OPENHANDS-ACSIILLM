@@ -211,3 +211,25 @@ different sources.
    accuracy and non-space accuracy, and judge samples by eye.
 5. Add multiple captions where they describe different useful aspects of a source, not
    near-duplicate rephrasings.
+
+## 8. Growth data sources (Dec 2026)
+
+All rows below stay under `data/` (gitignored). Importers are pinned and record the
+revision, licence and source URL in each accepted row's provenance.
+
+| Source | Pin | Licence | Added rows | Notes |
+|---|---|---|---|---|
+| `wendlerc/pickapic-ascii-art-small` | HF revision `91f84f172bf3b8ed05fd70fe95c910a6fcd2d9bc`; parquet SHA-256 `ed3dd5c6e53175d8190be44c976bbf8b0ccdead86ecee8427556fc43ed05ffea` | Not stated by uploader -> `research_only`, non-redistributable | Existing 6,858 line-art rows kept; no new rows | Whole imported Pickapic ASCII pool; 757 of its rows are in the untouched 2,000-row held-out line-art split. |
+| `pickapic-anonymous/pickapic_v1` | HF revision `8e69b58d729339cb7771133c70ee18b527fd4ae3` | Not stated by uploader -> `research_only`, non-redistributable | 3,760 image-backed rows (2,515 portrait/object: 1,669 `face` + 846 `general_object`; 1,245 `detailed_shading`) | Source JPEGs paired by image UID with imported Pickapic ASCII rows; original S3 image URLs return 403. 506 held-out-lineart ids excluded; 3,760 unique images saved under `data/sources/pickapic/images/`. |
+| `apehex/ascii-art` (`asciiart` config, human art from asciiart.eu) | HF revision `0669726cf305d48dd0e02426d136c9e92a2f476e` | AGPL-3.0 | 2,033 new human ASCII rows (after removing duplicates of existing line-art rows and caption filters) | Captions built from category labels + artist notes; styles: portrait/object/line_art. |
+| `Csplk/The.ASCII.Art.Emporium.labelled` (`pieces/train-00000.parquet`) | HF revision `e1c6a6be514b7803b8afe651865eef42a9595cfe` | CC BY-NC-SA 4.0 | 2,500 new human ASCII rows (curated from 301,828 pieces) | Non-ANSI, non-NSFW printable pieces from people/object categories; captions from title/caption/artist/labels. |
+| `amwhoi/ascii-bin` (`asciiart_db.txt`) | GitHub commit `dcf36ba643ee607916e899e3a756fa679e52153a` | CC0 1.0 (`LICENSE-DATA`; compilation dedication, individual pieces collected as found) | 138 new human ASCII rows | Printable pieces; captions from description/tags when present, otherwise collection caption. |
+
+Resulting counts: 26,404 accepted rows total; 3,903 image-backed rows (after the
+15 held-out portrait rows are dropped in image training: 3,888 clean rows, including
+2,569 portrait/object rows: 1,688 face + 881 general_object); 22,501 line-art rows
+(19,136 `line_art`, 2,803 `object`, 562 `portrait` styles; the untouched
+`data/state/held_out_lineart.json` still holds out its original 2,000 ids). The
+human-art sources are text/style supervision only; they have no source images and do
+not replace the image converters. AGPL/CC BY-NC-SA rows are kept out of git and marked
+with their exact licence; no AGPL or NC-SA code is copied into the project.

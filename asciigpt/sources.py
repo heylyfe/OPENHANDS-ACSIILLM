@@ -60,6 +60,16 @@ LICENSES: dict[str, dict[str, Any]] = {
         "url": "https://creativecommons.org/licenses/by-sa/4.0/",
         "attribution_required": True,
     },
+    "cc_by_nc_sa_4_0": {
+        "label": "CC BY-NC-SA 4.0",
+        "url": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+        "attribution_required": True,
+    },
+    "agpl_3_0": {
+        "label": "AGPL-3.0",
+        "url": "https://www.gnu.org/licenses/agpl-3.0.html",
+        "attribution_required": True,
+    },
     "project_authored": {"label": "Project-authored", "url": None, "attribution_required": False},
     "user_owned": {"label": "Owned by project owner", "url": None, "attribution_required": False},
     "research_only": {
