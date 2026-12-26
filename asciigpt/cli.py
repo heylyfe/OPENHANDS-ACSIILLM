@@ -129,6 +129,7 @@ def cmd_finetune(args) -> int:
         snapshot_every=args.snapshot_every,
         teacher_mode=args.teacher_mode,
         teacher_source_cols=args.teacher_source_cols,
+        loss_weighting=args.loss_weighting,
         notes=args.notes,
     )
     print(json.dumps({k: v for k, v in meta.items() if k != "history"}, indent=2))
@@ -362,6 +363,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--teacher-source-cols", type=int, default=None)
     p.add_argument("--snapshot-every", type=int, default=0,
                    help="save intermediate checkpoints every N steps (for visual model selection)")
+    p.add_argument("--loss-weighting", choices=["none", "inverse_sqrt"], default="none",
+                   help="inverse_sqrt up-weights rare glyphs so edges survive the fine-tune")
     p.add_argument("--notes", default="")
     p.set_defaults(func=cmd_finetune)
 

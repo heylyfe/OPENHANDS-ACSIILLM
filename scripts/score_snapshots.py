@@ -3,7 +3,9 @@
 Teacher loss says how well a checkpoint imitates the teacher. This script asks
 the question the dataset actually cares about: does the artwork still read as a
 portrait? Every snapshot renders the same held-out portraits at the same size,
-and the mean composite score, face IoU and tone correlation are reported.
+and the mean composite score, edge F1, tone correlation, SSIM and face IoU are
+reported. Selection is on the composite (which includes structure), never on
+face IoU.
 
     python scripts/score_snapshots.py data/checkpoints/snapshots/asciinet_face_finetuned
 """
@@ -52,6 +54,7 @@ def score_checkpoint(config, items, checkpoint: Path, cols: int, weights) -> dic
                 "face_iou": round(metrics.get("face_iou", 0.0), 4),
                 "tone": round(metrics["tone_spearman"], 4),
                 "ssim": round(metrics["ssim"], 4),
+                "edge_f1": round(metrics.get("edge_f1", 0.0), 4),
             }
         )
     return {
@@ -60,6 +63,7 @@ def score_checkpoint(config, items, checkpoint: Path, cols: int, weights) -> dic
         "face_iou": round(float(np.mean([r["face_iou"] for r in per_image])), 4),
         "tone": round(float(np.mean([r["tone"] for r in per_image])), 4),
         "ssim": round(float(np.mean([r["ssim"] for r in per_image])), 4),
+        "edge_f1": round(float(np.mean([r["edge_f1"] for r in per_image])), 4),
         "per_image": per_image,
     }
 
@@ -81,11 +85,14 @@ def main() -> int:
 
     rows = [score_checkpoint(config, items, ckpt, args.cols, weights) for ckpt in checkpoints]
     for row in rows:
-        print(f"{row['checkpoint']:<14} composite {row['composite']:.4f}  face_iou {row['face_iou']:.3f}  "
-              f"tone {row['tone']:+.3f}  ssim {row['ssim']:.3f}")
+        print(f"{row['checkpoint']:<14} composite {row['composite']:.4f}  edge_f1 {row['edge_f1']:.3f}  "
+              f"tone {row['tone']:+.3f}  ssim {row['ssim']:.3f}  face_iou {row['face_iou']:.3f}")
 
-    best = max(rows, key=lambda r: (r["face_iou"], r["composite"]))
-    print(f"best by face IoU then composite: {best['checkpoint']}")
+    # Select on the composite: it is the only aggregate that includes structure.
+    # Face IoU is kept as a reported column but never used for selection — it
+    # rewards smooth tonal blobs, which is the regression we are trying to avoid.
+    best = max(rows, key=lambda r: (r["composite"], r["edge_f1"]))
+    print(f"best by composite then edge F1: {best['checkpoint']}")
     out = Path(args.out) if args.out else Path(args.snapshots) / "visual_scores.json"
     write_json(out, {"items": [i.id for i in items], "rows": rows, "best": best["checkpoint"]})
     print(f"wrote {out}")

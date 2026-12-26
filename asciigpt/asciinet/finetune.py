@@ -292,6 +292,7 @@ def finetune(
     snapshot_every: int = 0,
     teacher_mode: str | None = None,
     teacher_source_cols: int | None = None,
+    loss_weighting: str = "none",
 ) -> dict[str, Any]:
     import torch
     import torch.nn.functional as F
@@ -357,6 +358,25 @@ def finetune(
         sum(p.numel() for p in trainable), len(frozen), train_meta["cols"], train_meta["rows"], batch_size, steps,
     )
 
+    class_weights = None
+    if loss_weighting == "inverse_sqrt":
+        # Plain cross-entropy over glyph ids is dominated by whichever glyph the
+        # teacher uses most, so the network hedges with the marginal glyph and the
+        # artwork blurs: tone goes up, edges go. Inverse-sqrt frequency keeps rare
+        # edge glyphs (| / \ _) in play without letting spaces dominate the sum.
+        counts = np.bincount(train_data["ids"].ravel(), minlength=n_chars).astype(np.float64)
+        freq = np.maximum(counts, 1.0) / max(1.0, counts.sum())
+        weights = np.clip(freq ** -0.5, 0.5, 12.0)
+        weighted_mean = float((weights * freq).sum())
+        class_weights = torch.tensor(weights / max(weighted_mean, 1e-6), dtype=torch.float32)
+        log.info(
+            "class-weighted loss: %d glyphs, weight range %.2f-%.2f, rarest glyph weight %.2f",
+            int((counts > 0).sum()), float(class_weights.min()), float(class_weights.max()),
+            float(class_weights[counts.argmin()]),
+        )
+    elif loss_weighting != "none":
+        raise ValueError(f"unknown loss_weighting {loss_weighting!r}")
+
     optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, steps))
 
@@ -380,7 +400,7 @@ def finetune(
             idx = np.arange(start, min(start + batch_size, len(data["ids"])))
             x, ctx, cond, ids = make_batch(data, idx, augment=False)
             logits, _, _ = model(x, ctx, cond)
-            loss = F.cross_entropy(logits, ids)
+            loss = F.cross_entropy(logits, ids, weight=class_weights)
             total_loss += float(loss.detach()) * len(idx)
             correct += int((logits.argmax(1) == ids).sum())
             total += ids.numel()
@@ -394,7 +414,7 @@ def finetune(
         idx = np.random.default_rng(seed + step).integers(0, len(train_data["ids"]), size=min(batch_size, len(train_data["ids"])))
         x, ctx, cond, ids = make_batch(train_data, idx, augment=True)
         logits, _, _ = model(x, ctx, cond)
-        loss = F.cross_entropy(logits, ids)
+        loss = F.cross_entropy(logits, ids, weight=class_weights)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(trainable, 1.0)
@@ -436,6 +456,7 @@ def finetune(
         "steps": steps,
         "batch_size": batch_size,
         "lr": lr,
+        "loss_weighting": loss_weighting,
         "seed": seed,
         "best": {"step": best["step"], **{k: round(v, 5) for k, v in best["metrics"].items()}},
         "history": history,
