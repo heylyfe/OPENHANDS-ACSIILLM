@@ -221,3 +221,139 @@ and `lineart_e381ba3f4f` as target/generated/greedy text files in
 and noise; per-cell argmax is mostly blank. They are not readable line art after one
 epoch on CPU. The corpus is usable as text/style training data, but one epoch of this
 small model is a baseline, not a usable generator.
+
+## Run 004 - clean no-leak image+caption training
+
+**Question.** With the 15 accepted face rows that overlap the recorded 50-portrait
+held-out split removed (`--drop-held-out`), does the 693k architecture become readable
+when trained much longer with a cosine LR schedule and best-val-loss checkpoint
+selection?
+
+```sh
+python scripts/train_asciigpt.py --mode image_caption --drop-held-out \
+  --dataset data/dataset/accepted.jsonl \
+  --out data/checkpoints/asciigpt_tiny_v2_002_clean.pt \
+  --report-dir data/reports/asciigpt/004-image-clean \
+  --preset tiny --d-model 128 --ff 256 --layers 2 --caption-encoder attentive --pad-token \
+  --lr-schedule cosine --min-lr-ratio 0.1 --epochs 60 --batch-size 16 \
+  --lr 0.003 --weight-decay 0.01 --seed 1337 --sample-count 6 \
+  --decode-mode confidence --confidence-threshold 0.6 \
+  --sample-temperature 0.5 --sample-top-k 10 \
+  --snapshot-dir data/checkpoints/snapshots/asciigpt_image_clean
+```
+
+- Data: `data/dataset/accepted.jsonl` image+caption rows after `--drop-held-out`
+  **dropped 15 held-out face rows** (`held_out_dropped=15`, `held_out_dropped_ids` saved
+  in the report): **128 clean rows** (19 face, 35 general_object, 74 detailed_shading),
+  split grouped by source key into **115 train / 13 val**, seed 1337. Caption vocab is
+  754 tokens (vs 810 before dropping the 15 rows).
+- Model: same `tiny` widening as run 002 (48x24 grid, d_model=128, 2 layers, 4 heads,
+  ff=256, attentive BiGRU caption encoder, PAD target class); **690,034 parameters**
+  (the difference from run 002's 693,618 is the smaller clean caption vocabulary).
+- Training: 60 epochs, batch 16, AdamW lr 0.003, weight decay 0.01, cosine schedule to
+  0.0003 (`min_lr_ratio=0.1`), seed 1337. Per-epoch snapshots saved under
+  `data/checkpoints/snapshots/asciigpt_image_clean/`; best validation-loss state chosen
+  as the final checkpoint (`selected_epoch=11`, val loss 1.275982). Total training
+  time was 1400.96s (~23.3 min) on CPU; report `data/reports/asciigpt/004-image-clean/`.
+
+| epoch | lr | train_loss | val_loss | val_char_acc | val_ink_acc | val_pad_acc | seconds |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.003000 | 2.6669 | 1.523735 | 0.6076 | 0.4908 | 0.9441 | 26.70 |
+| 5 | 0.002971 | 1.2677 | 1.300839 | 0.6245 | 0.5298 | 0.9402 | 31.84 |
+| 10 | 0.002853 | 1.2631 | 1.286718 | 0.6261 | 0.5239 | 0.9364 | 23.13 |
+| **11 (selected)** | 0.002819 | 1.2479 | **1.275982** | 0.6238 | 0.5177 | 0.9412 | 21.39 |
+| 20 | 0.002385 | 1.2083 | 1.288683 | 0.6171 | 0.5156 | 0.9286 | 17.79 |
+| 40 | 0.001037 | 1.1197 | 1.318031 | 0.6015 | 0.4984 | 0.9585 | 22.81 |
+| 60 | 0.000302 | 1.0434 | 1.364241 | 0.5785 | 0.4653 | 0.9248 | 21.82 |
+
+- Val loss rose after epoch 11 while train loss kept falling; best-val selection used
+  epoch 11. The clean held-out evaluation is in `experiments/asciigpt-heldout-eval.md`:
+  char 0.4945, non-space 0.0480, ink F1 0.2623, blank 0.7751 (unseen 35: 0.4729 /
+  0.0494 / 0.2796 / 0.7298). It is blank-dominated and not readable.
+- The 6 report samples (validation rows) are in `data/reports/asciigpt/004-image-clean/`
+  (`sample_*_target.txt`, `sample_*_generated.txt`, `sample_*_greedy.txt`). With the
+  report's confidence-hybrid decode (threshold 0.6, temperature 0.5, top-k 10):
+  **5 of 6 generated grids are blank** and 1 (shading) is a solid `*` grid. Greedy is
+  blank on 5 of 6 for the same reason. Additional decode probes on the same checkpoint:
+  sample mode (temperature 0.9, top-k 20) gives noisy `@`/`|` blocks on all 6 (unreadable);
+  confidence thresholds 0.85/0.90/0.95 still give 5/6 blank; threshold 0.99 with
+  temperature 1.0/top-k 30 gives non-blank noisy blocks but still no recognizable
+  person/object. Per-cell teacher-forced argmax suggests the model has some local
+  spatially varying signal, but autoregressive decoding copies its own PAD/`*` prefix
+  and never recovers.
+
+## Run 005 - line-art text/style for 6 epochs
+
+**Question.** Does the 40x20 text/style line-art model (1,016,034 parameters) improve
+with 6 epochs on the 15,830 recorded training rows, cosine LR schedule and best
+validation-loss checkpoint selection?
+
+```sh
+python scripts/train_asciigpt.py --mode text_style --categories line_art \
+  --split-file data/state/held_out_lineart.json \
+  --dataset data/dataset/accepted.jsonl \
+  --out data/checkpoints/asciigpt_lineart_text_002.pt \
+  --report-dir data/reports/asciigpt/005-lineart-text-long \
+  --preset tiny --grid-cols 40 --grid-rows 20 --d-model 64 --layers 1 --ff 128 \
+  --caption-encoder attentive --pad-token \
+  --lr-schedule cosine --min-lr-ratio 0.1 --epochs 6 --batch-size 64 \
+  --lr 0.005 --weight-decay 0.01 --seed 1337 --sample-count 6 \
+  --decode-mode confidence --confidence-threshold 0.6 \
+  --sample-temperature 0.5 --sample-top-k 10 \
+  --snapshot-dir data/checkpoints/snapshots/asciigpt_lineart_long \
+  --resume-from data/checkpoints/snapshots/asciigpt_lineart_long/asciigpt_lineart_text_002_epoch_01.pt
+```
+
+- Data: recorded split `data/state/held_out_lineart.json`, **15,830 train / 2,000 val**
+  (17,830 line_art rows total). Imported Pickapic rows remain `research_only`.
+- Model: 1,016,034 params, 40x20 grid, d_model 64, 1 layer, 4 heads, ff 128, attentive
+  caption encoder, PAD class, style vocab `{'line_art': 0}`, caption vocab 13,249.
+  Batch 64, AdamW lr 0.005, weight decay 0.01, cosine to 0.0005, seed 1337.
+- Speed/resume note: epoch 1 ran before the fused causal attention change (commit
+  `f28df2f`) and took **1047.07s**. Epoch 2 was interrupted after ~2 min and training
+  was resumed from the saved `epoch_01.pt` snapshot with the fused SDPA training path
+  (same config/vocab/optimizer/scheduler state); epochs 2-6 then took **137.21s,
+  126.15s, 131.26s, 134.50s, 139.85s**. Total training time across the two processes
+  was 1716.04s (~28.6 min); the resumed process's report `elapsed_seconds` is 669.11s.
+  Checkpoint `data/checkpoints/asciigpt_lineart_text_002.pt` (gitignored), report
+  `data/reports/asciigpt/005-lineart-text-long/`.
+
+| epoch | lr | train_loss | val_loss | val_char_acc | val_ink_acc | val_pad_acc | seconds |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.005000 | 1.3269 | 1.175102 | 0.6729 | 0.4569 | 0.7695 | 1047.07 |
+| 2 | 0.004699 | 1.1321 | 1.103854 | 0.6774 | 0.4554 | 0.9341 | 137.21 |
+| 3 | 0.003875 | 1.0702 | 1.062740 | 0.6830 | 0.4700 | 0.9815 | 126.15 |
+| 4 | 0.002750 | 1.0401 | 1.042294 | 0.6866 | 0.4672 | 0.9830 | 131.26 |
+| 5 | 0.001625 | 1.0245 | 1.032693 | 0.6881 | 0.4693 | 0.9875 | 134.50 |
+| **6 (selected)** | 0.000801 | 1.0163 | **1.028269** | **0.6888** | **0.4705** | **0.9877** | 139.85 |
+
+- Val loss fell every epoch and was best at epoch 6, so the final checkpoint is the
+  epoch-6 best state. Train loss 1.3269 -> 1.0163; val loss 1.1751 -> 1.0283; val char
+  accuracy 0.6888, non-space 0.4705, pad accuracy 0.9877 (padding increased sharply
+  from epoch 1's 0.7695 once the model learned the blank background).
+- Samples (6 validation rows: castle, ghost, angel, pelican, bison, skier) are in
+  `data/reports/asciigpt/005-lineart-text-long/`. With the report's confidence-hybrid
+  decode (threshold 0.6, temperature 0.5, top-k 10), **all 6 generated grids are
+  blank** (greedy is blank too). Decode probes on the same checkpoint: confidence
+  thresholds 0.85/0.95/0.98/0.99 with low temperature remain blank or nearly blank
+  (pad probability is very high); sample mode temperature 0.9/top-k 20 gives sparse
+  glyph fragments on 5 of 6 samples (0-518 non-space cells) but does not form a
+  recognizable castle, ghost, angel, pelican, bison or skier; threshold 0.99 with
+  temperature 1.0/top-k 30 gives noisier shapes, still unreadable. The model learned
+  the blank background and caption-conditioned glyph texture, not the requested
+  drawing.
+
+## Training-loop changes added for runs 004/005
+
+- `--lr-schedule {constant,cosine,plateau}`, `--min-lr-ratio`, `--snapshot-dir`,
+  `--resume-from`, `--decode-mode confidence`, `--confidence-threshold`; best
+  validation-loss state is selected for the final checkpoint and samples
+  (`selection.best_epoch`, `best_val_loss`, `selected_epoch` in the checkpoint).
+- Per-epoch snapshots include model/optimizer/scheduler state, history, best state,
+  vocab and config; names include the output stem and epoch, and existing snapshots
+  are never overwritten (`FileExistsError`). Resume validates config/vocab and rejects
+  a snapshot already at or past the target epoch count.
+- Fused causal attention (`F.scaled_dot_product_attention` with `is_causal`) on the
+  training/prefill path avoids the seq x seq score matrix; cached single-token decode
+  keeps the manual path. A test checks streamed KV-cache output matches the fused path
+  and that future tokens do not affect earlier positions.

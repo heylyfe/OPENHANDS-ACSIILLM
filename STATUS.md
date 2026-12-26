@@ -41,12 +41,31 @@ weights stay out of git.
   0.3530 vs 0.4963; blank acc 0.7205 vs 0.4692. Unseen-35 subset same pattern.
   15/50 portraits were in accepted image training rows historically; improved is
   better on ink scores but worse on overall/blank scores and neither is readable.
+- Held-out leak fix (commit `057efad`): image training refuses rows whose id or
+  provenance source id is in `--held-out-file` (default `data/state/held_out.json`);
+  `--drop-held-out` excludes them instead and records count/ids. Tests cover refusal,
+  dropping, missing files and CLI flags.
+- Training-loop upgrades (commits `d1d812d`, `f28df2f`): cosine/plateau/constant LR
+  schedules, best-validation-loss checkpoint selection, unique per-epoch snapshots with
+  resume and validation, confidence-hybrid decode (argmax on high-confidence cells,
+  low-temperature top-k elsewhere), fused SDPA causal attention on the training/prefill
+  path. **140 tests passing**.
+- Run 004 clean no-leak image+caption: 690,034 params (754-token vocab), 128 clean rows
+  (115/13; 15 held-out face rows dropped), 60 epochs, cosine 0.003 -> 0.0003, best val
+  epoch 11 (val loss 1.2760, val char 0.6238, non-space 0.5177). Clean held-out: char
+  0.4945, non-space 0.0480, ink F1 0.2623, blank 0.7751 (unseen 35: 0.4729 / 0.0494 /
+  0.2796 / 0.7298). Blank-dominated; not readable.
+- Run 005 line-art text/style, 6 epochs on 15,830 train / 2,000 val: best val epoch 6
+  (val loss 1.0283, val char 0.6888, non-space 0.4705, pad 0.9877; train 1.0163).
+  Confidence-hybrid samples all blank; top-k probes are unreadable fragments. Epoch 1
+  was manual attention (1047s), epochs 2-6 resumed with fused SDPA (126-140s each; total
+  1716s training). Samples not readable.
 
 ## Current numbers
 
 | item | value |
 |---|---|
-| tests on main | 131 passing |
+| tests on main | 140 passing |
 | tracked baseline accepted rows | 213 (34 face, 35 general_object, 74 detailed_shading, 70 line_art) |
 | local full accepted rows (incl. research-only imports) | 17,973 (34 face, 35 general_object, 74 detailed_shading, 17,830 line_art) |
 | portrait sources / curated caption entries | 110 / 112 |
@@ -57,19 +76,28 @@ weights stay out of git.
 | ASCII-GPT run 001 | 431,439 params; 143 rows; train 2.2947 -> 1.1973; val 1.1857 -> 1.0371; char 0.7046, non-space 0.4872 |
 | ASCII-GPT run 002 | 693,618 params; 143 rows; train 2.5612 -> 1.2859; val 1.2909 -> 1.0722; char 0.7026, non-space 0.5068, pad 0.9404 |
 | ASCII-GPT run 003 | 1,016,034 params; 15,830/2,000 train/val; 1 epoch; train 1.3324; val 1.1806; char 0.6733, non-space 0.4577, pad 0.7685 |
-| held-out portrait eval (50 / unseen 35) | baseline char 0.4651 / 0.4773, ink 0.0593 / 0.0528; improved char 0.3727 / 0.3656, ink 0.1997 / 0.1853 |
+| ASCII-GPT run 004 (clean image) | 690,034 params; 128 clean rows (115/13), 60 epochs cosine, selected epoch 11: train 1.2479, val 1.2760, char 0.6238, non-space 0.5177 |
+| ASCII-GPT run 005 (line-art 6 epochs) | 1,016,034 params; 15,830/2,000 train/val; 6 epochs cosine, selected epoch 6: train 1.0163, val 1.0283, char 0.6888, non-space 0.4705, pad 0.9877 |
+| held-out portrait eval (50 / unseen 35) | baseline char 0.4651 / 0.4773, ink 0.0593 / 0.0528; improved char 0.3727 / 0.3656, ink 0.1997 / 0.1853; improved_clean no-leak char 0.4945 / 0.4729, ink 0.0480 / 0.0494, ink F1 0.2623 / 0.2796 |
 
 Checkpoints and reports (all gitignored): `data/checkpoints/asciigpt_tiny_001.pt`,
-`asciigpt_tiny_v2_001.pt`, `asciigpt_lineart_text_001.pt`; reports under
+`asciigpt_tiny_v2_001.pt`, `asciigpt_tiny_v2_002_clean.pt`,
+`asciigpt_lineart_text_001.pt`, `asciigpt_lineart_text_002.pt`; reports under
 `data/reports/asciigpt/001-tiny-baseline/`, `002-improved-image/`,
-`003-lineart-text/`, `heldout-eval/`.
+`003-lineart-text/`, `004-image-clean/`, `005-lineart-text-long/`, `heldout-eval/`,
+`heldout-eval-clean/`; snapshots under `data/checkpoints/snapshots/`.
 
 ## Next
 
-1. Train the text/style line-art model for more epochs / a larger model and check
-   samples by eye; one epoch is not readable.
-2. Get a clean image+caption comparison: train without the 15 accepted rows that
-   overlap the 50-portrait held-out split, and grow the image+caption pool beyond 143.
-3. Improve ink/blank calibration (the improved model draws too much ink) and keep
-   evaluating on the recorded held-out split without tuning on it.
-4. Delete the temporary deploy key and local SSH files used for this job.
+1. Image readability is still **no**. The main blockers are architectural: the image
+   encoder pools to one global vector (no spatial cross-attention), and autoregressive
+   decoding copies its own PAD/`*` prefix. Try patch-image cross-attention or a masked
+   per-cell decoder, and grow the clean image+caption pool beyond 128 rows.
+2. Line-art text/style is still **no** after 6 epochs: val loss improved but samples
+   are blank (confidence) or unreadable fragments (top-k). Continue with more clean
+   data/caption quality, a larger sequence model, and non-autoregressive decoding;
+   keep the recorded `data/state/held_out_lineart.json` split.
+3. Keep reporting ink precision/recall alongside blank accuracy so blank collapse is
+   not mistaken for a win; do not tune on the held-out portraits.
+4. Pickapic rows stay `research_only` until Nate decides the licence; temporary deploy
+   key and local SSH files were removed after the final push.

@@ -158,13 +158,34 @@ different sources.
   loss 1.3324, val loss 1.1806, val char accuracy 0.6733 and non-space accuracy 0.4577
   in one 510s CPU epoch. Samples are sparse glyph fragments and noise; argmax is mostly
   blank. The caption vocabulary is 13,249 tokens because SVE/Pickapic descriptions are
-  very varied. More epochs, a larger model, or better caption tokenization are needed
-  before claiming readable line-art generation.
+  very varied.
+- **Six epochs improved validation loss but still did not produce readable line art.**
+  Run 005 trained the same model for 6 epochs on the recorded 15,830/2,000 split with a
+  cosine schedule and best-val selection: train loss 1.3269 -> 1.0163, val loss 1.1751
+  -> 1.0283, val char accuracy 0.6888, non-space accuracy 0.4705, pad accuracy 0.9877
+  (selected epoch 6). Confidence-hybrid samples (threshold 0.6) are all blank; low
+  temperature with stricter confidence thresholds stays blank; top-k 0.9/20 gives
+  sparse fragments on 5 of 6 samples but no recognizable castle, ghost, angel, pelican,
+  bison or skier. The model learned the blank background and caption-conditioned glyph
+  texture, not the drawing.
 - **Padding and decoding fixes helped, but did not fix readability.** A PAD target class
-  for cells outside the artwork bounding box, a per-cell argmax option, and top-k/temperature
-  defaults removed the `=` collapse; image validation pad accuracy reached 0.9404 and
-  line-art pad accuracy 0.7685. Per-cell argmax can still collapse to a blank grid, so
-  top-k sampling remains the reported sample mode.
+  for cells outside the artwork bounding box, a per-cell argmax option, confidence-based
+  hybrid decoding, and top-k/temperature defaults removed the `=` collapse; image
+  validation pad accuracy reached 0.9412 (run 004) and line-art pad accuracy 0.9877
+  (run 005). Per-cell argmax and confidence hybrid still collapse to a blank grid, and
+  top-k sampling gives noisy glyph blocks. Neither mode makes a readable picture.
+- **The clean no-leak image run confirms the bottleneck is spatial conditioning.**
+  Run 004 dropped the 15 held-out face rows that leaked into image training and trained
+  128 clean rows (115/13) for 60 cosine-scheduled epochs; best val loss was epoch 11
+  (1.2760), then worsened to 1.3642 by epoch 60 while train loss fell to 1.0434. On the
+  clean 50-portrait held-out split it scored char 0.4945, non-space 0.0480, ink F1
+  0.2623, blank 0.7751 (unseen 35: 0.4729 / 0.0494 / 0.2796 / 0.7298): high char/blank
+  accuracy comes from drawing mostly blank, not from readable portraits. The image
+  encoder pools the image to one global vector (2x3 adaptive average pool -> 128-d),
+  so the causal decoder has no per-cell spatial map; with 115 training rows it learns
+  the blank prior and copying behavior. Autoregressive decoding then locks onto its own
+  PAD/`*` prefix. Next: patch-image cross-attention or a masked per-cell decoder, more
+  clean image+caption data, and scheduled-sampling/noisy-prefix training.
 - **The improved image model is mixed on held-out portraits.** On the 50-portrait
   recorded split it raised non-space accuracy 0.0593 -> 0.1997 and ink F1 0.3530 ->
   0.4963, but lowered overall char accuracy 0.4651 -> 0.3727 and blank accuracy 0.7205
