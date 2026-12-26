@@ -25,6 +25,11 @@ weights stay out of git.
   (6,858 Pickapic + 10,969 SVE + 3 project), 34 face, 35 general_object, 74
   detailed_shading. Tracked baseline manifest still has 307 source rows and 213
   accepted rows without research-only imports.
+- Multi-caption support: sidecar records accept `captions` lists, caption objects or
+  repeated records; generate writes one example per caption (extra ids `_c2`, ...)
+  with `caption_index`/`caption_count` provenance and per-variant state keys;
+  validator allows same-source captions with the same artwork. Teacher weaknesses
+  and better-teacher directions documented in `docs/teachers.md`.
 - Portrait fine-tune v11 was stopped at step 50 when the plan changed (partial
   snapshots at steps 25/50, val_acc 0.844; no final checkpoint/report). The
   v-numbered loss-trick line is closed: v9/v10 showed the teacher ceiling.
@@ -46,7 +51,7 @@ weights stay out of git.
 
 | item | value |
 |---|---|
-| tests on main | 107 passing |
+| tests on main | 109 passing |
 | tracked baseline accepted rows | 213 (34 face, 35 general_object, 74 detailed_shading, 70 line_art) |
 | local full accepted rows (incl. research-only imports) | 17,973 (34 face, 35 general_object, 74 detailed_shading, 17,830 line_art) |
 | portrait sources / curated caption entries | 110 / 112 |
@@ -54,12 +59,12 @@ weights stay out of git.
 | Pickapic accepted / imported | 6,858 / 6,858 (of 10,000 scanned) |
 | SVE accepted / imported | 10,969 / 12,137 rows in manifest (12,122 fit 64×32 plus 15 earlier 80×40) |
 | ASCII-GPT baseline | 431,439 params; 143 rows (129/14); train loss 2.2947 -> 1.1973, val loss 1.1857 -> 1.0371; val char acc 0.7046 |
-| clean checkout | earlier full line-art/review/export test at cbdd597; full four-category rerun pending |
+| clean checkout at df183f0 | 109 tests pass; fetch completed for portraits/objects/scenes (local manifest 328 rows: 110 face, 72 general_object, 76 detailed_shading, 70 line_art); generate 328/328; validate accepted 259 (60 face, 53 general_object, 76 detailed_shading, 70 line_art), rejected 69; review page 328 examples, saved decisions merge annotated 8; export total 259, splits train 202 / val 19 / test 38, 0 sources across splits; training smoke OK |
+| local full manifest (incl. research-only imports) | accepted 17,973 (34 face, 35 general_object, 74 detailed_shading, 17,830 line_art) |
 
 ## Next
 
-1. Multi-caption support per source image and teacher weakness/better-teacher
-   documentation.
-2. Full clean-checkout pipeline rerun for all four categories (fetch, generate,
-   validate, review with saved decisions, export, splits).
-3. Delete temporary deploy key `174528034` and local SSH files when done.
+1. Clean up temporary deploy key `174528034` and local SSH files.
+2. Next model step: use the tiny ASCII-GPT loop with better conditioning and a
+   text/style-only path for the line_art corpus; evaluate any new teacher on the
+   50-portrait held-out split before a student.
