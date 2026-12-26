@@ -284,6 +284,34 @@ def score_checkpoint(config, cache_meta: dict[str, Any], checkpoint: str | Path 
     }
 
 
+def teacher_options_for(
+    config,
+    *,
+    mode: str | None = None,
+    source_cols: int | None = None,
+    no_fade: bool = False,
+    local_contrast: float | None = None,
+    edge_sensitivity: float | None = None,
+) -> dict[str, Any]:
+    """Resolve teacher options from config plus CLI overrides.
+
+    The overrides are part of the cache fingerprint, so each teacher variant
+    gets its own target cache and stays reproducible from the saved metadata.
+    """
+    options = dict(config.section("asciinet_finetune").get("teacher", {}))
+    if mode:
+        options["mode"] = mode
+    if source_cols:
+        options["source_cols"] = int(source_cols)
+    if no_fade:
+        options["fade_background"] = False
+    if local_contrast is not None:
+        options["local_contrast"] = float(local_contrast)
+    if edge_sensitivity is not None:
+        options["edge_sensitivity"] = float(edge_sensitivity)
+    return options
+
+
 def finetune(
     config,
     *,
@@ -302,6 +330,9 @@ def finetune(
     snapshot_every: int = 0,
     teacher_mode: str | None = None,
     teacher_source_cols: int | None = None,
+    teacher_no_fade: bool = False,
+    teacher_local_contrast: float | None = None,
+    teacher_edge_sensitivity: float | None = None,
     loss_weighting: str = "none",
 ) -> dict[str, Any]:
     import torch
@@ -316,11 +347,14 @@ def finetune(
         raise FileExistsError(f"{out_path} exists; fine-tunes never overwrite checkpoints (pass --overwrite)")
 
     finetune_cfg = config.section("asciinet_finetune")
-    teacher_options = dict(finetune_cfg.get("teacher", {}))
-    if teacher_mode:
-        teacher_options["mode"] = teacher_mode
-    if teacher_source_cols:
-        teacher_options["source_cols"] = int(teacher_source_cols)
+    teacher_options = teacher_options_for(
+        config,
+        mode=teacher_mode,
+        source_cols=teacher_source_cols,
+        no_fade=teacher_no_fade,
+        local_contrast=teacher_local_contrast,
+        edge_sensitivity=teacher_edge_sensitivity,
+    )
     from ..sources import SourceManifest
 
     manifest = SourceManifest(config.path("paths.sources") / "manifest.jsonl", repo_root)

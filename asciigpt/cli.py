@@ -129,6 +129,9 @@ def cmd_finetune(args) -> int:
         snapshot_every=args.snapshot_every,
         teacher_mode=args.teacher_mode,
         teacher_source_cols=args.teacher_source_cols,
+        teacher_no_fade=args.teacher_no_fade,
+        teacher_local_contrast=args.teacher_local_contrast,
+        teacher_edge_sensitivity=args.teacher_edge_sensitivity,
         loss_weighting=args.loss_weighting,
         notes=args.notes,
     )
@@ -361,6 +364,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--eval-every", type=int, default=25)
     p.add_argument("--teacher-mode", choices=["pipeline", "hi_res_pool"], default=None)
     p.add_argument("--teacher-source-cols", type=int, default=None)
+    p.add_argument("--teacher-no-fade", action="store_true",
+                   help="disable the teacher background fade (keeps background edges)")
+    p.add_argument("--teacher-local-contrast", type=float, default=None)
+    p.add_argument("--teacher-edge-sensitivity", type=float, default=None)
     p.add_argument("--snapshot-every", type=int, default=0,
                    help="save intermediate checkpoints every N steps (for visual model selection)")
     p.add_argument("--loss-weighting", choices=["none", "inverse_sqrt"], default="none",

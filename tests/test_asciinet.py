@@ -70,6 +70,37 @@ def test_glyph_font_missing_everywhere_explains_fix(tmp_path, monkeypatch):
         ensure_glyph_font(tmp_path)
 
 
+def test_teacher_option_overrides_are_resolved():
+    from asciigpt.asciinet.finetune import teacher_options_for
+
+    class Config:
+        def section(self, name):
+            assert name == "asciinet_finetune"
+            return {"teacher": {"local_contrast": 0.6, "edge_sensitivity": 0.88, "fade_background": True}}
+
+    resolved = teacher_options_for(
+        Config(), no_fade=True, local_contrast=0.8, edge_sensitivity=1.0, mode="pipeline"
+    )
+    assert resolved["fade_background"] is False
+    assert resolved["local_contrast"] == 0.8
+    assert resolved["edge_sensitivity"] == 1.0
+    assert resolved["mode"] == "pipeline"
+    assert teacher_options_for(Config())["fade_background"] is True
+
+
+def test_finetune_cli_parses_teacher_overrides():
+    from asciigpt.cli import build_parser
+
+    args = build_parser().parse_args([
+        "finetune", "--teacher-no-fade", "--teacher-local-contrast", "0.8",
+        "--teacher-edge-sensitivity", "1.0", "--teacher-mode", "pipeline",
+    ])
+    assert args.teacher_no_fade is True
+    assert args.teacher_local_contrast == 0.8
+    assert args.teacher_edge_sensitivity == 1.0
+    assert args.teacher_mode == "pipeline"
+
+
 def test_teacher_mode_overrides_reach_the_cache_fingerprint(tmp_path):
     from asciigpt.asciinet.finetune import cache_paths
 
