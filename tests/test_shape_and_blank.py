@@ -306,3 +306,37 @@ def test_eval_script_raises_blank_collapse_after_writing_summary(tmp_path, monke
     assert summary["blank_collapse_failures"]
     assert summary["models"]["new"]["blank_check"]["overall"]["blank_collapse"] is True
     assert (tmp_path / "out" / "new.json").exists()
+
+
+def test_blank_logit_penalty_changes_argmax_only():
+    config = small_config(
+        grid_cols=4,
+        grid_rows=2,
+        decoder="masked_cell",
+        conditioning="text_style",
+        style_vocab_size=2,
+        use_pad_token=True,
+        blank_logit_penalty=0.0,
+    )
+    model = AsciiGPT(config)
+    logits = torch.full((1, config.n_cells, model.output_size), -5.0)
+    logits[..., 0] = 4.0  # space wins the raw argmax
+    logits[..., 2] = 2.0  # letter 'a' is second
+    model._forward_masked = lambda images, caption_ids, style_ids: logits  # type: ignore[method-assign]
+    captions = torch.ones((1, config.caption_max_len), dtype=torch.long)
+    styles = torch.zeros((1,), dtype=torch.long)
+    raw = model.generate(None, captions, style_ids=styles, decode_mode="argmax")
+    assert torch.all(raw == 0)
+    model.config.blank_logit_penalty = 3.0
+    penalized = model.generate(None, captions, style_ids=styles, decode_mode="argmax")
+    assert torch.all(penalized == 2)
+    sampled = model.generate(
+        None,
+        captions,
+        style_ids=styles,
+        decode_mode="sample",
+        temperature=0.9,
+        top_k=20,
+        generator=torch.Generator().manual_seed(0),
+    )
+    assert sampled.shape == (1, config.n_cells)

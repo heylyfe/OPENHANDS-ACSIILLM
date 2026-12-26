@@ -93,6 +93,7 @@ class AsciiGPTConfig:
     patch_dim: int = 48
     patch_window: int = 1
     local_attention_radius: int = 1  # nearby-cell self-attention radius (0 disables)
+    blank_logit_penalty: float = 0.0  # subtract from space/PAD logits for argmax decode
     image_preprocessing: str = "matched"  # matched | legacy (raw RGB, old checkpoints)
 
     @property
@@ -959,6 +960,12 @@ class AsciiGPT(nn.Module):
 
         def choose(logits: torch.Tensor) -> torch.Tensor:
             if mode == "argmax":
+                bias = float(getattr(self.config, "blank_logit_penalty", 0.0) or 0.0)
+                if bias > 0.0:
+                    logits = logits.clone()
+                    logits[..., 0] -= bias  # space
+                    if self.pad_id is not None and self.pad_id < logits.shape[-1]:
+                        logits[..., self.pad_id] -= bias
                 return logits.argmax(dim=-1)
             if mode == "confidence":
                 probs = torch.softmax(logits, dim=-1)

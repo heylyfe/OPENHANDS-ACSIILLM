@@ -102,6 +102,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="weight of the blank-probability penalty on ink target cells (default 0.05; 0 disables)",
     )
     parser.add_argument(
+        "--blank-logit-penalty",
+        type=float,
+        default=0.0,
+        help="subtract this margin from space/PAD logits during argmax decode (default 0; 0 disables)",
+    )
+    parser.add_argument(
         "--image-preprocessing",
         choices=["matched", "legacy"],
         default="matched",
@@ -221,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
             "patch_dim": args.patch_dim,
             "patch_window": args.patch_window,
             "local_attention_radius": args.local_attention_radius,
+            "blank_logit_penalty": args.blank_logit_penalty,
             "image_preprocessing": args.image_preprocessing,
         }
         config = config_for_preset(args.preset, **overrides)

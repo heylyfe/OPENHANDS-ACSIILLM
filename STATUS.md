@@ -90,18 +90,42 @@ weights stay out of git.
   0.5717. Masked sample mode has higher ink F1 but lower char/blank accuracy; dense
   glyph noise, argmax mostly blank; not readable. Full report with 6 portrait + 6
   line-art actual samples: `experiments/asciigpt-masked-decoder.md`.
+- Data growth (Dec 2026): accepted rows 17,973 -> 26,404 (+8,431). Image-backed rows
+  143 -> 3,903 (+3,760 Pickapic pairs); clean image rows after dropping 15 held-out face
+  rows 128 -> 3,888, including 2,569 clean portrait/object rows (1,688 face + 881
+  general_object; old 54). Human ASCII rows added 4,671 (apehex 2,033 AGPL-3.0; Csplk
+  2,500 CC BY-NC-SA 4.0; amwhoi 138 CC0 1.0), line-art text/style rows 17,830 -> 22,501.
+  Pins/licences in `docs/teachers.md` §8; held-out splits untouched; data gitignored.
+- Run 008 masked image v2 (`data/checkpoints/asciigpt_masked_v2_image_001.pt`): 862,274
+  params, 3,888 clean rows (3,499/389), 48x24, local attention radius 1, structure loss
+  0.1, blank class weight 0.5 / blank penalty 0.05, 3 epochs cosine, selected epoch 3
+  (val loss 1.7394, char 0.3854, non-space 0.4049; ~808s). Held-out portrait sample:
+  char 0.0459, non-space 0.0167, ink F1 0.5483, blank 0.0657; argmax 0.0451 / 0.0150 /
+  0.5569 / 0.0662. Negative shape result: overdraws 1,080 ink cells vs 457 target (2.4x)
+  and loses char/blank accuracy vs run 006.
+- Run 009 masked line-art v2 (`data/checkpoints/asciigpt_masked_v2_lineart_001.pt`):
+  1,031,714 params, 22,501 rows (20,501/2,000), 40x20, local attention radius 1,
+  structure loss 0.1, blank class weight 0.5 / blank penalty 0.15, 2 epochs cosine,
+  selected epoch 2 (val loss 2.4011, char 0.3734, non-space 0.0498, pad 0.6510; ~912s).
+  Held-out line-art sample: char 0.3493, non-space 0.0642, ink F1 0.5762, blank 0.4267;
+  argmax with blank logit margin 1.0: 0.3783 / 0.1041 / 0.6302 / 0.4355 (raw margin 0.0:
+  0.4798 / 0.0433 / 0.3879 / 0.6173). Old masked argmax 0.4903 / 0.0333 / 0.3171 /
+  0.7577 fails the new blank check. New eval `BlankCollapseError` check added; both
+  modes still not readable. Full report + 12 actual held-out samples:
+  `experiments/asciigpt-masked-decoder.md`.
 
 ## Current numbers
 
 | item | value |
 |---|---|
-| tests on main | 147 passing |
+| tests on main | 163 passing |
 | tracked baseline accepted rows | 213 (34 face, 35 general_object, 74 detailed_shading, 70 line_art) |
-| local full accepted rows (incl. research-only imports) | 17,973 (34 face, 35 general_object, 74 detailed_shading, 17,830 line_art) |
+| local full accepted rows (incl. research-only imports) | 26,404 (1,703 face, 881 general_object, 1,319 detailed_shading, 22,501 line_art) |
+| clean image rows for training | 3,888 (1,688 face, 881 general_object, 1,319 detailed_shading); 2,569 portrait/object |
 | portrait sources / curated caption entries | 110 / 112 |
 | held-out portraits / training portraits | 50 / 60 in `data/state/held_out.json` |
-| held-out line art / training line art | 2,000 / 15,830 in `data/state/held_out_lineart.json` |
-| Pickapic accepted / imported | 6,858 / 6,858 (of 10,000 scanned) |
+| held-out line art / training line art | 2,000 / 20,501 in `data/state/held_out_lineart.json` (22,501 total) |
+| Pickapic accepted / imported | 6,858 / 6,858 (of 10,000 scanned); 3,760 paired with pinned Pickapic_v1 source images |
 | SVE accepted / imported | 10,969 / 12,137 rows in manifest |
 | ASCII-GPT run 001 | 431,439 params; 143 rows; train 2.2947 -> 1.1973; val 1.1857 -> 1.0371; char 0.7046, non-space 0.4872 |
 | ASCII-GPT run 002 | 693,618 params; 143 rows; train 2.5612 -> 1.2859; val 1.2909 -> 1.0722; char 0.7026, non-space 0.5068, pad 0.9404 |
@@ -110,32 +134,42 @@ weights stay out of git.
 | ASCII-GPT run 005 (line-art 6 epochs) | 1,016,034 params; 15,830/2,000 train/val; 6 epochs cosine, selected epoch 6: train 1.0163, val 1.0283, char 0.6888, non-space 0.4705, pad 0.9877 |
 | ASCII-GPT run 006 (masked image) | 460,034 params; 128 clean rows (115/13), 60 epochs, selected epoch 26: val 1.5725, char 0.4800, non-space 0.4338 |
 | ASCII-GPT run 007 (masked line-art) | 962,722 params; 15,830/2,000 split, 5 epochs, selected epoch 3: val 2.0502, char 0.3815, non-space 0.0372 |
+| ASCII-GPT run 008 (masked image v2) | 862,274 params; 3,888 clean rows (3,499/389), 3 epochs, selected epoch 3: val 1.7394, char 0.3854, non-space 0.4049 |
+| ASCII-GPT run 009 (masked line-art v2) | 1,031,714 params; 22,501 rows (20,501/2,000), 2 epochs, selected epoch 2: val 2.4011, char 0.3734, non-space 0.0498, pad 0.6510 |
 | held-out portrait eval (50 / unseen 35) | baseline char 0.4651 / 0.4773, ink 0.0593 / 0.0528; improved char 0.3727 / 0.3656, ink 0.1997 / 0.1853; improved_clean no-leak char 0.4945 / 0.4729, ink 0.0480 / 0.0494, ink F1 0.2623 / 0.2796; masked_clean sample char 0.4870 / 0.4647, ink 0.2115 / 0.2016, ink F1 0.5477 / 0.5309; masked argmax char 0.5537 / 0.5216, ink 0.2528 / 0.2385, ink F1 0.5064 / 0.4753 |
-| held-out line-art eval (2,000) | causal run 005 char 0.4228, ink 0.0470, ink F1 0.4568; masked run 007 sample char 0.3994, ink 0.0529, ink F1 0.5230; argmax char 0.4903, ink F1 0.3171 |
+| held-out line-art eval (2,000) | causal run 005 char 0.4228, ink 0.0470, ink F1 0.4568; masked run 007 sample char 0.3994, ink 0.0529, ink F1 0.5230; argmax char 0.4903, ink F1 0.3171; masked_v2 run 009 sample char 0.3493, ink 0.0642, ink F1 0.5762; argmax + margin 1.0 char 0.3783, ink 0.1041, ink F1 0.6302, blank 0.4355 |
+| held-out portrait eval new run 008 | sample char 0.0459, ink 0.0167, ink F1 0.5483, blank 0.0657; argmax char 0.0451, ink 0.0150, ink F1 0.5569, blank 0.0662; generated ink 1080 vs target 457 |
 
 Checkpoints and reports (all gitignored): `data/checkpoints/asciigpt_tiny_001.pt`,
 `asciigpt_tiny_v2_001.pt`, `asciigpt_tiny_v2_002_clean.pt`,
 `asciigpt_lineart_text_001.pt`, `asciigpt_lineart_text_002.pt`,
-`asciigpt_masked_image_001.pt`, `asciigpt_masked_lineart_001.pt`; reports under
+`asciigpt_masked_image_001.pt`, `asciigpt_masked_lineart_001.pt`,
+`asciigpt_masked_v2_image_001.pt`, `asciigpt_masked_v2_lineart_001.pt`; reports under
 `data/reports/asciigpt/001-tiny-baseline/`, `002-improved-image/`,
 `003-lineart-text/`, `004-image-clean/`, `005-lineart-text-long/`,
-`006-image-masked-clean/`, `007-lineart-masked/`, `heldout-eval/`,
-`heldout-eval-clean/`, `heldout-eval-masked/`, `heldout-eval-lineart/`, and argmax
-probe dirs; snapshots under `data/checkpoints/snapshots/`.
+`006-image-masked-clean/`, `007-lineart-masked/`, `008-image-masked-v2/`,
+`009-lineart-masked-v2/`, `heldout-eval/`, `heldout-eval-clean/`,
+`heldout-eval-masked/`, `heldout-eval-lineart/`, `heldout-eval-v2-portrait/`,
+`heldout-eval-v2-portrait-argmax/`, `heldout-eval-v2-lineart/`,
+`heldout-eval-v2-lineart-argmax/`, `heldout-eval-v2-lineart-argmax-p1/`, and old
+argmax probe dirs; snapshots under `data/checkpoints/snapshots/`.
 
 ## Next
 
-1. Image readability is still **no**, but the global-image-vector bottleneck is fixed:
-   run 006's clean held-out ink F1 is 0.5477 vs baseline 0.3530 and clean causal run 004
-   0.2623. Remaining image blockers: only 128 clean training rows, small decoder
-   capacity (try local cell self-attention or more layers), glyph/contour losses and
-   better teachers. Argmax produces blocky silhouettes; sample mode produces abstract
-   glyph textures.
-2. Line-art text/style masked run 007 is a negative result: independent caption-only
-   cells underfit (val loss 2.0502 vs causal 1.0283; argmax blank, sample dense glyph
-   noise). Needs spatial latent/self-attention conditioning, more capacity/data or an
-   anti-blank-collapse autoregressive recipe; keep the recorded 2,000-row split.
+1. Image readability is still **no**. Data growth is done (3,888 clean image rows,
+   2,569 portrait/object), but run 008 overdraws dense Pickapic-style glyph texture
+   (1,080 vs 457 target ink cells) and loses char/blank accuracy vs run 006. Remaining
+   image blockers: dense Pickapic teacher distribution vs sparse converter targets,
+   only 3 CPU epochs, 0.86M params at 48x24, local radius-1 fields with no global shape
+   plan, and a weak coarse edge loss. Try balanced teacher sampling, a glyph/contour
+   perception loss, more capacity/epochs, or a shape-conditioned latent before more data.
+2. Text/style run 009 fixes empty argmax (blank margin 1.0) and raises ink F1 to 0.5762
+   sample / 0.6302 argmax, but a 1M-parameter one-layer caption-only decoder still
+   underfits (val loss 2.4011 vs causal 1.0283; char lower at 0.3493) and outputs glyph
+   noise. Needs spatial latent/self-attention conditioning, more capacity/data or image
+   conditioning; keep the recorded 2,000-row held-out split.
 3. Keep reporting ink precision/recall alongside blank accuracy so blank collapse is
-   not mistaken for a win; do not tune on the held-out portraits.
-4. Pickapic rows stay `research_only` until Nate decides the licence; temporary deploy
-   key and local SSH files are removed after the final push.
+   not mistaken for a win; do not tune on the held-out splits.
+4. Pickapic rows stay `research_only` until Nate decides the licence; AGPL-3.0 and
+   CC BY-NC-SA 4.0 human rows stay gitignored with their licences recorded; temporary
+   deploy key and local SSH files are removed after the final push.
