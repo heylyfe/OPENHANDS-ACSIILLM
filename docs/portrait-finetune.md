@@ -216,6 +216,20 @@ F1 0.619, tone +0.330, SSIM 0.395. That is below v9's step 75 on composite
 (0.3634) and edge F1 (0.630), so the extra contour-cell weighting did not help;
 no benchmark was needed to reject it.
 
+### 4.9 v11 stopped: teacher cap is the finding
+
+A v11 run with a differentiable brightness-gradient loss term
+(`--loss-weighting inverse_sqrt --edge-loss-weight 0.5 --teacher-no-fade --steps 125`)
+was started and stopped at step 50 when the plan changed (partial snapshots at
+steps 25 and 50, val_acc 0.834 and 0.844; no final checkpoint or report). No new
+v-numbered loss trick is being tried: the v9/v10 experiments established the
+**teacher cap** as a finding, not a problem to keep solving. On the 12 held-out
+portraits the released model has edge F1 0.6475 while the no-fade teacher
+ceiling is 0.6270 (best teacher edge variant 0.6312), so a student imitating
+this teacher cannot beat the released model on structure even when its
+composite improves. The recorded 50-portrait held-out split in
+`data/state/held_out.json` is ready if a future, better teacher is evaluated.
+
 ## 5. What went wrong first
 
 - **Validation leakage.** v1 built its train and validation caches from one file,
@@ -256,12 +270,13 @@ panel that is not worse). **The portrait fine-tune is not adopted.**
 
 What would change the verdict:
 
-1. **A structural objective.** The teacher currently optimises tone. A teacher that
-   emphasises glyph-level edge agreement inside the face box (or trains against the
-   released model's own edge map) would attack the actual regression.
-2. **A larger held-out set.** Nine portraits cannot resolve a +0.02 composite delta; the
-   CI needs roughly four times the samples to settle it. Held-out portraits are cheap —
-   they cost a Commons fetch and a benchmark run.
+1. **A better structural teacher.** The teacher currently optimises tone and its own
+   edge ceiling (0.6270-0.6312) is below the released model (0.6475). A teacher with
+   stronger glyph-level edge structure or a different rendering family would be needed;
+   more loss tricks against the same teacher are closed as a line of work.
+2. **A larger held-out set.** The recorded split now holds out 50 curated portraits out
+   of 110 (`data/state/held_out.json`), leaving 60 for training. Use it with any future
+   teacher/architecture; the older v9/v10 numbers remain on the 12-portrait split.
 3. **Perceptual or human scoring at scale.** The composite score correlates only loosely
    with legibility, so a small human-rated panel (even 30 pairwise comparisons) would be
    a better acceptance test than a threshold on a proxy.

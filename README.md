@@ -9,7 +9,7 @@ Both are proposals. We haven't trained or timed either model yet.
 
 ## Dataset pipeline (v0.2)
 
-The 500M ASCII-GPT model is not being trained yet. This repository now builds the thing it needs first: a captioned ASCII artwork dataset produced by specialised converters, one per category.
+The 500M ASCII-GPT model is not trained yet. This repository builds the captioned ASCII artwork dataset first, plus a small CPU baseline training loop (0.43M parameters) that proves the image+caption -> ASCII training path end to end.
 
 | Category | Generation source | Converter |
 |---|---|---|
@@ -27,6 +27,7 @@ python scripts/fetch_sources.py configs/sources/portraits.json
 python scripts/import_lineart.py data/human_lineart
 python scripts/import_pickapic.py                # research_only, not stated licence
 python scripts/import_sve.py --all --min-quality 0 --canvas 64x32   # research_only, CC BY-NC 4.0
+python scripts/train_asciigpt.py --preset tiny --epochs 10   # small CPU baseline
 python -m asciigpt finetune --cols 128 --steps 200
 python -m asciigpt benchmark --cols 128         # released vs fine-tuned, held-out portraits
 python -m asciigpt generate                     # batch, resumable
@@ -51,8 +52,9 @@ Start with [docs/dataset-pipeline.md](docs/dataset-pipeline.md). The portrait ex
 | 008 | [Portrait fine-tune](docs/portrait-finetune.md) | Complete (rejected) | Three strategies, 43 curated portraits, nine held out. Best run (v5) reached +0.0205 composite, 6/9 wins, but the CI crossed zero and edge F1 fell 0.045. The eye agrees with the CI: tone up, structure down. Release stays the face converter; bulk face generation stays gated. |
 | 009 | Captioned dataset growth | Complete | Source pool grown to 258 manifest rows and 213 accepted rows, all with hand-written captions: 34 face, 35 general_object, 74 detailed_shading, 70 line_art (67 from the pinned SVE revision, CC BY-NC 4.0 research_only, plus 3 project drawings). |
 | 010 | [Portrait fine-tune v9](docs/portrait-finetune.md) | Complete (rejected) | 61 portraits (49 train / 12 held out), no-fade teacher, `inverse_sqrt` loss. Best snapshot step 75: composite +0.0402, wins 10/12, but 95% CI -0.0015 to +0.0900 and edge F1 -0.0172. Student matches the teacher ceiling; v10 tries edge-cell loss weighting. |
-| 011 | [Portrait fine-tune v10](docs/portrait-finetune.md) | Complete (rejected) | Same split and teacher as v9 with `inverse_sqrt_edge` contour-cell weighting. Best snapshot step 100: composite 0.3598, edge F1 0.619, both below v9; not benchmarked. v11 adds a differentiable brightness-gradient loss term. |
+| 011 | [Portrait fine-tune v10 / v11](docs/portrait-finetune.md) | Complete (rejected); v11 stopped | Same split and teacher as v9 with `inverse_sqrt_edge` contour-cell weighting. Best snapshot step 100: composite 0.3598, edge F1 0.619, both below v9; not benchmarked. v11 (brightness-gradient loss) stopped at step 50 when the plan changed (partial snapshots only, no final checkpoint/report). The teacher cap (edge ceiling 0.6270-0.6312 vs released 0.6475) is the finding; no more v-numbered loss tricks. |
 | 012 | [Human ASCII art imports](docs/dataset-pipeline.md#11-human-ascii-art-imports-research-only) | Complete | Pickapic ASCII (`wendlerc/pickapic-ascii-art-small`, revision `91f84f17...`, licence not stated → `research_only`): 6,858 of 10,000 rows imported and all 6,858 pass validation. SVE full import (revision `6a4f4b75...`, CC BY-NC 4.0 → `research_only`): 12,122 originals fit 64×32 imported with source descriptions, 10,969 accepted. Both importers keep bulk files out of git and record revision/SHA/provenance. |
+| 013 | [ASCII-GPT tiny baseline](experiments/asciigpt-baseline.md) | Complete (baseline) | First working image+caption -> ASCII loop: 431,439-parameter CNN+caption-encoder+2-layer causal transformer on a 48×24 grid, trained 10 epochs on 143 accepted image+caption rows (129 train / 14 val). Train loss 2.2947 -> 1.1973, val loss 1.1857 -> 1.0371 (val char acc 0.7046, non-space 0.4872). Checkpoint `data/checkpoints/asciigpt_tiny_001.pt` and samples/report under `data/reports/asciigpt/001-tiny-baseline/` (all gitignored). Greedy decoding collapses to `=`; top-k samples saved. Not a final model. |
 
 ## Adding a run
 

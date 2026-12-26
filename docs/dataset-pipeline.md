@@ -303,7 +303,7 @@ Practical notes:
 
 - **New category**: add a category block in `configs/pipeline.yaml`, an `id_prefixes` entry, and register sources with that category in the manifest. If it needs a new converter, implement it in `asciigpt/converters/` and register the type in `registry.py`.
 - **Real Grainrad**: save a few of its exports next to their source images and run `python -m asciigpt verify-grainrad --samples <dir>`; if agreement is high, switch the `grainrad` converter's `backend` to the external command.
-- **Different checkpoint**: point a converter's `checkpoint` at a new file. Checkpoints are read-only inputs; nothing in the pipeline writes to `data/checkpoints/` except `finetune --out`.
+- **Different checkpoint**: point a converter's `checkpoint` at a new file. Checkpoints are read-only inputs; nothing in the pipeline writes to `data/checkpoints/` except `finetune --out` and `train_asciigpt.py --out`.
 
 ## 11. Human ASCII art imports (research only)
 
@@ -342,3 +342,30 @@ Practical notes:
   (fewer than 4 rows after trailing whitespace cleanup), 4 placeholder captions, 1 too little ink.
   Artwork files stay in `data/sve_lineart/` (gitignored); imported manifest rows are local and not
   committed because the licence is non-redistributable.
+
+## 12. ASCII-GPT baseline training
+
+A small CPU baseline proves the image+caption -> ASCII loop before committing to the proposed
+500M model. Code: `asciigpt/asciigpt_model.py`, `asciigpt/train_gpt.py`,
+`scripts/train_asciigpt.py`. It uses a CNN image encoder, mean-pooled caption encoder and a
+2-layer causal transformer over a fixed 48x24 printable-ASCII grid, with plain cross-entropy
+(no loss weighting) and KV-cache generation.
+
+```sh
+python scripts/train_asciigpt.py --dataset data/dataset/accepted.jsonl \
+  --out data/checkpoints/asciigpt_tiny_001.pt \
+  --report-dir data/reports/asciigpt/001-tiny-baseline \
+  --preset tiny --epochs 10 --batch-size 8 --lr 0.003 --weight-decay 0.01 --seed 1337
+
+python scripts/train_asciigpt.py --smoke   # tiny synthetic smoke run
+```
+
+It reads accepted rows that have a local source image (143 rows: 34 face, 35 general_object,
+74 detailed_shading); the research-only line_art rows imported from SVE/Pickapic have no local
+source image and are excluded from this image-conditioned baseline. Checkpoints and reports
+stay under gitignored `data/` paths and a new checkpoint never overwrites an existing file.
+Run 001: 431,439 parameters, 10 epochs, train loss 2.2947 -> 1.1973, val loss 1.1857 -> 1.0371;
+samples under `data/reports/asciigpt/001-tiny-baseline/`. Full details and the visible sample
+outputs are in [experiments/asciigpt-baseline.md](../experiments/asciigpt-baseline.md).
+Greedy decoding collapsed on this tiny baseline; top-k samples and greedy files are both
+recorded, and the model is not usable for generation yet.
