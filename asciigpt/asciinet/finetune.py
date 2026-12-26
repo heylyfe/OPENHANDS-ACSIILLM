@@ -81,6 +81,23 @@ def edge_cell_weights(
     return weights / max(float(weights.mean()), 1e-6)
 
 
+def edge_brightness_loss(pred: "torch.Tensor", target: "torch.Tensor") -> "torch.Tensor":
+    """Normalised gradient mismatch between predicted and target brightness grids.
+
+    Edge F1 is computed from Sobel-like gradients of the rendered density grid,
+    so a differentiable gradient term gives the fine-tune a direct structural
+    signal instead of relying on glyph class frequencies alone.
+    """
+    import torch.nn.functional as F
+
+    dx_p = pred[:, :, 1:] - pred[:, :, :-1]
+    dx_t = target[:, :, 1:] - target[:, :, :-1]
+    dy_p = pred[:, 1:, :] - pred[:, :-1, :]
+    dy_t = target[:, 1:, :] - target[:, :-1, :]
+    scale = ((dx_t.pow(2).mean() + dy_t.pow(2).mean()) / 2).sqrt().clamp_min(1e-6)
+    return (F.l1_loss(dx_p, dx_t) + F.l1_loss(dy_p, dy_t)) / (2 * scale)
+
+
 def teacher_pipeline_options(options: dict[str, Any]) -> dict[str, Any]:
     """Map teacher metadata to upstream pipeline Options fields.
 
@@ -391,6 +408,7 @@ def finetune(
     teacher_min_stroke_match: float | None = None,
     teacher_tone_weight: float | None = None,
     loss_weighting: str = "none",
+    edge_loss_weight: float = 0.0,
 ) -> dict[str, Any]:
     import torch
     import torch.nn.functional as F
@@ -485,6 +503,12 @@ def finetune(
         log.info("edge-cell weighted loss: mean weight 1.0, edge cells x2.0")
     elif loss_weighting not in ("none", "inverse_sqrt"):
         raise ValueError(f"unknown loss_weighting {loss_weighting!r}")
+    density_vector = None
+    if edge_loss_weight > 0:
+        from ..ascii_art import char_density
+
+        density_vector = torch.tensor([char_density(ch) for ch in charset], dtype=torch.float32)
+        log.info("edge-brightness loss: weight %.2f", edge_loss_weight)
 
     optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, steps))
@@ -506,11 +530,23 @@ def finetune(
                 cell_w[flip] = torch.flip(cell_w[flip], dims=[2])
         return x, ctx, cond, ids, cell_w
 
-    def loss_for(logits, ids, cell_w):
+    def loss_for(logits, ids, cell_w, x):
         loss = F.cross_entropy(logits, ids, weight=class_weights, reduction="none")
         if cell_w is not None:
-            return (loss * cell_w).mean()
-        return loss.mean()
+            loss = (loss * cell_w).mean()
+        else:
+            loss = loss.mean()
+        if density_vector is not None:
+            density = torch.einsum(
+                "bchw,c->bhw", torch.softmax(logits, dim=1), density_vector
+            )
+            bright_pred = 1.0 - density
+            gray = x.mean(dim=1)
+            target = F.adaptive_avg_pool2d(
+                gray.unsqueeze(1), (ids.shape[1], ids.shape[2])
+            ).squeeze(1)
+            loss = loss + edge_loss_weight * edge_brightness_loss(bright_pred, target)
+        return loss
 
     @torch.no_grad()
     def evaluate(data) -> dict[str, float]:
@@ -520,7 +556,7 @@ def finetune(
             idx = np.arange(start, min(start + batch_size, len(data["ids"])))
             x, ctx, cond, ids, cell_w = make_batch(data, idx, augment=False)
             logits, _, _ = model(x, ctx, cond)
-            loss = loss_for(logits, ids, cell_w)
+            loss = loss_for(logits, ids, cell_w, x)
             total_loss += float(loss.detach()) * len(idx)
             correct += int((logits.argmax(1) == ids).sum())
             total += ids.numel()
@@ -534,7 +570,7 @@ def finetune(
         idx = np.random.default_rng(seed + step).integers(0, len(train_data["ids"]), size=min(batch_size, len(train_data["ids"])))
         x, ctx, cond, ids, cell_w = make_batch(train_data, idx, augment=True)
         logits, _, _ = model(x, ctx, cond)
-        loss = loss_for(logits, ids, cell_w)
+        loss = loss_for(logits, ids, cell_w, x)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(trainable, 1.0)
@@ -577,6 +613,7 @@ def finetune(
         "batch_size": batch_size,
         "lr": lr,
         "loss_weighting": loss_weighting,
+        "edge_loss_weight": edge_loss_weight,
         "seed": seed,
         "best": {"step": best["step"], **{k: round(v, 5) for k, v in best["metrics"].items()}},
         "history": history,

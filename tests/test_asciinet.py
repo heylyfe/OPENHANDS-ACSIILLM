@@ -114,6 +114,26 @@ def test_teacher_pipeline_options_pass_through():
     assert defaults["min_stroke_match"] == 0.45
 
 
+def test_edge_brightness_loss_is_zero_for_identical_and_grows_with_mismatch():
+    import torch
+    from asciigpt.asciinet.finetune import edge_brightness_loss
+
+    torch.manual_seed(0)
+    target = torch.rand(2, 10, 12)
+    assert float(edge_brightness_loss(target, target)) == 0.0
+    shifted = torch.roll(target, shifts=2, dims=2)
+    loss = float(edge_brightness_loss(shifted, target))
+    assert loss > 0.0
+    assert loss > float(edge_brightness_loss(target * 0.98, target))
+
+
+def test_edge_loss_cli_flag_parses():
+    from asciigpt.cli import build_parser
+
+    args = build_parser().parse_args(["finetune", "--edge-loss-weight", "0.5"])
+    assert args.edge_loss_weight == 0.5
+
+
 def test_edge_cell_weights_focus_contours():
     import numpy as np
     from asciigpt.asciinet.finetune import edge_cell_weights

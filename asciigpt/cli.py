@@ -137,6 +137,7 @@ def cmd_finetune(args) -> int:
         teacher_min_stroke_match=args.teacher_min_stroke_match,
         teacher_tone_weight=args.teacher_tone_weight,
         loss_weighting=args.loss_weighting,
+        edge_loss_weight=args.edge_loss_weight,
         notes=args.notes,
     )
     print(json.dumps({k: v for k, v in meta.items() if k != "history"}, indent=2))
@@ -380,6 +381,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="save intermediate checkpoints every N steps (for visual model selection)")
     p.add_argument("--loss-weighting", choices=["none", "inverse_sqrt", "inverse_sqrt_edge"], default="none",
                    help="inverse_sqrt up-weights rare glyphs; inverse_sqrt_edge also up-weights contour cells")
+    p.add_argument("--edge-loss-weight", type=float, default=0.0,
+                   help="weight of the differentiable brightness-gradient loss term")
     p.add_argument("--notes", default="")
     p.set_defaults(func=cmd_finetune)
 
