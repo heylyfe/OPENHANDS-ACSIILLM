@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Train a small ASCII-GPT baseline from source images and captions to ASCII.
+
+The default `tiny` preset is CPU-friendly (~0.3-0.5M parameters) and predicts
+an image+caption-conditioned ASCII character grid (48x24 by default). It is a
+working training-loop baseline, not the proposed 500M model.
+
+Example:
+    python scripts/train_asciigpt.py \
+      --dataset data/dataset/accepted.jsonl \
+      --out data/checkpoints/asciigpt_tiny_001.pt \
+      --report-dir data/reports/asciigpt/001-tiny-baseline \
+      --preset tiny --epochs 12 --batch-size 8 --lr 0.003 --seed 1337
+
+Smoke test on a tiny synthetic batch:
+    python scripts/train_asciigpt.py --smoke
+
+Checkpoints and reports stay under data/ (gitignored).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from asciigpt.asciigpt_model import config_for_preset  # noqa: E402
+from asciigpt.train_gpt import run_smoke, run_training  # noqa: E402
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dataset", default=str(ROOT / "data/dataset/accepted.jsonl"))
+    parser.add_argument("--out", default=str(ROOT / "data/checkpoints/asciigpt_tiny.pt"))
+    parser.add_argument("--report-dir", default=str(ROOT / "data/reports/asciigpt/tiny"))
+    parser.add_argument("--preset", choices=["tiny", "small"], default="tiny")
+    parser.add_argument("--grid-cols", type=int, default=None)
+    parser.add_argument("--grid-rows", type=int, default=None)
+    parser.add_argument("--d-model", type=int, default=None)
+    parser.add_argument("--layers", type=int, default=None, dest="n_layers")
+    parser.add_argument("--heads", type=int, default=None, dest="n_heads")
+    parser.add_argument("--ff", type=int, default=None, dest="dim_feedforward")
+    parser.add_argument("--epochs", type=int, default=12)
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--lr", type=float, default=0.003)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument("--val-fraction", type=float, default=0.1)
+    parser.add_argument("--sample-count", type=int, default=4)
+    parser.add_argument("--sample-temperature", type=float, default=0.9)
+    parser.add_argument("--sample-top-k", type=int, default=20)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--smoke", action="store_true", help="run a tiny synthetic smoke training instead")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    command = "python scripts/train_asciigpt.py " + " ".join(sys.argv[1:] if argv is None else argv)
+    try:
+        if args.smoke:
+            run_smoke(out_path=args.out, report_dir=args.report_dir, command=command, seed=args.seed)
+            return 0
+        overrides = {
+            "grid_cols": args.grid_cols,
+            "grid_rows": args.grid_rows,
+            "d_model": args.d_model,
+            "n_layers": args.n_layers,
+            "n_heads": args.n_heads,
+            "dim_feedforward": args.dim_feedforward,
+        }
+        config = config_for_preset(args.preset, **overrides)
+        run_training(
+            dataset=args.dataset,
+            repo_root=ROOT,
+            out_path=args.out,
+            report_dir=args.report_dir,
+            config=config,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            lr=args.lr,
+            weight_decay=args.weight_decay,
+            seed=args.seed,
+            val_fraction=args.val_fraction,
+            sample_count=args.sample_count,
+            sample_temperature=args.sample_temperature,
+            sample_top_k=args.sample_top_k,
+            limit=args.limit,
+            overwrite=args.overwrite,
+            command=command,
+        )
+    except (FileExistsError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
