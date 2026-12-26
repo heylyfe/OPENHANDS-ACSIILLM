@@ -44,10 +44,14 @@ LICENSE_RULES = (
     ("pd-", "public_domain"),
     ("pd ", "public_domain"),
     ("cc0", "cc0"),
+    ("cc by-sa 2.0", "cc_by_sa_2_0"),
+    ("cc by-sa 2.5", "cc_by_sa_2_5"),
+    ("cc by-sa 3.0", "cc_by_sa_3_0"),
     ("cc by-sa 4.0", "cc_by_sa_4_0"),
-    ("cc by-sa 3.0", "cc_by_sa_4_0"),
+    ("cc by 2.0", "cc_by_2_0"),
+    ("cc by 2.5", "cc_by_2_5"),
+    ("cc by 3.0", "cc_by_3_0"),
     ("cc by 4.0", "cc_by_4_0"),
-    ("cc by 3.0", "cc_by_4_0"),
 )
 
 

@@ -72,6 +72,28 @@ def test_process_candidate_records_licence_and_revision(tmp_path, monkeypatch):
     assert item.path.endswith("images/Example_jpg.jpg")
 
 
+def test_map_license_keeps_creative_commons_version():
+    from asciigpt.sources import LICENSES
+
+    module = _load_script()
+    expected = {
+        "CC BY 2.0": "cc_by_2_0",
+        "CC BY 2.5": "cc_by_2_5",
+        "CC BY 3.0": "cc_by_3_0",
+        "CC BY 4.0": "cc_by_4_0",
+        "CC BY-SA 2.0": "cc_by_sa_2_0",
+        "CC BY-SA 2.5": "cc_by_sa_2_5",
+        "CC BY-SA 3.0": "cc_by_sa_3_0",
+        "CC BY-SA 4.0": "cc_by_sa_4_0",
+        "Public domain": "public_domain",
+        "CC0": "cc0",
+    }
+    for short_name, licence in expected.items():
+        assert module.map_license(short_name) == licence, short_name
+        assert licence in LICENSES, licence
+    assert module.map_license("CC BY-NC 2.0") is None
+
+
 def test_fetch_info_carries_revision_id(monkeypatch):
     module = _load_script()
     module.API_PAUSE = 0

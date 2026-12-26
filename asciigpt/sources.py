@@ -20,9 +20,39 @@ LICENSES: dict[str, dict[str, Any]] = {
         "url": "https://creativecommons.org/publicdomain/zero/1.0/",
         "attribution_required": False,
     },
+    "cc_by_2_0": {
+        "label": "CC BY 2.0",
+        "url": "https://creativecommons.org/licenses/by/2.0/",
+        "attribution_required": True,
+    },
+    "cc_by_2_5": {
+        "label": "CC BY 2.5",
+        "url": "https://creativecommons.org/licenses/by/2.5/",
+        "attribution_required": True,
+    },
+    "cc_by_3_0": {
+        "label": "CC BY 3.0",
+        "url": "https://creativecommons.org/licenses/by/3.0/",
+        "attribution_required": True,
+    },
     "cc_by_4_0": {
         "label": "CC BY 4.0",
         "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution_required": True,
+    },
+    "cc_by_sa_2_0": {
+        "label": "CC BY-SA 2.0",
+        "url": "https://creativecommons.org/licenses/by-sa/2.0/",
+        "attribution_required": True,
+    },
+    "cc_by_sa_2_5": {
+        "label": "CC BY-SA 2.5",
+        "url": "https://creativecommons.org/licenses/by-sa/2.5/",
+        "attribution_required": True,
+    },
+    "cc_by_sa_3_0": {
+        "label": "CC BY-SA 3.0",
+        "url": "https://creativecommons.org/licenses/by-sa/3.0/",
         "attribution_required": True,
     },
     "cc_by_sa_4_0": {

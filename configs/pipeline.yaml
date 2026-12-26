@@ -123,7 +123,7 @@ quality:
   min_caption_words: 6
   require_caption: true
   require_license: true
-  allowed_licenses: [public_domain, cc0, cc_by_4_0, cc_by_sa_4_0, project_authored, user_owned, research_only]
+  allowed_licenses: [public_domain, cc0, cc_by_2_0, cc_by_2_5, cc_by_3_0, cc_by_4_0, cc_by_sa_2_0, cc_by_sa_2_5, cc_by_sa_3_0, cc_by_sa_4_0, project_authored, user_owned, research_only]
   max_width: 200
   dim_tolerance: 2
   near_duplicate_hamming: 6
