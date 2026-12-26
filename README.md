@@ -9,7 +9,7 @@ Both are proposals. We haven't trained or timed either model yet.
 
 ## Dataset pipeline (v0.2)
 
-The 500M ASCII-GPT model is not trained yet. This repository builds the captioned ASCII artwork dataset first, plus a small CPU baseline training loop (0.43M parameters) that proves the image+caption -> ASCII training path end to end.
+The 500M ASCII-GPT model is not trained yet. This repository builds the captioned ASCII artwork dataset first, plus small CPU baseline training loops: 0.43M image+caption model and a 1.0M text/style model that can use the human line-art corpus without source images.
 
 | Category | Generation source | Converter |
 |---|---|---|
@@ -56,6 +56,9 @@ Start with [docs/dataset-pipeline.md](docs/dataset-pipeline.md). The portrait ex
 | 012 | [Human ASCII art imports](docs/dataset-pipeline.md#11-human-ascii-art-imports-research-only) | Complete | Pickapic ASCII (`wendlerc/pickapic-ascii-art-small`, revision `91f84f17...`, licence not stated → `research_only`): 6,858 of 10,000 rows imported and all 6,858 pass validation. SVE full import (revision `6a4f4b75...`, CC BY-NC 4.0 → `research_only`): 12,122 originals fit 64×32 imported with source descriptions, 10,969 accepted. Both importers keep bulk files out of git and record revision/SHA/provenance. |
 | 013 | [ASCII-GPT tiny baseline](experiments/asciigpt-baseline.md) | Complete (baseline) | First working image+caption -> ASCII loop: 431,439-parameter CNN+caption-encoder+2-layer causal transformer on a 48×24 grid, trained 10 epochs on 143 accepted image+caption rows (129 train / 14 val). Train loss 2.2947 -> 1.1973, val loss 1.1857 -> 1.0371 (val char acc 0.7046, non-space 0.4872). Checkpoint `data/checkpoints/asciigpt_tiny_001.pt` and samples/report under `data/reports/asciigpt/001-tiny-baseline/` (all gitignored). Greedy decoding collapses to `=`; top-k samples saved. Not a final model. |
 | 014 | [Teacher converter audit](docs/teachers.md) + multi-caption sidecars | Complete | Documented weaknesses and better-teacher directions for `asciinet_face`, `asciinet_general`, `grainrad` and `lineart_human`; closed portrait loss-weighting line at the teacher cap. Sidecars accept multiple captions per source (list or repeated records); generate writes one example per caption with `_c2` ids and state keys, validator allows same-source multi-caption artworks, no loss weighting added. |
+| 015 | [ASCII-GPT improved image run](experiments/asciigpt-baseline.md) | Complete (mixed) | Text/style flag added to the same model; improved image mode adds attentive caption encoder, PAD target class and top-k/per-cell-argmax decode. 693,618 params, 143 rows (129/14), 12 epochs: train loss 2.5612 -> 1.2859, val loss 1.2909 -> 1.0722, val char 0.7026, non-space 0.5068, pad 0.9404. Samples still not readable; val loss slightly worse than run 001. |
+| 016 | [ASCII-GPT text/style line-art run](experiments/asciigpt-baseline.md) | Complete (baseline) | Recorded split `data/state/held_out_lineart.json` (2,000 held out, 15,830 train). Text/style model (1,016,034 params, 40x20) trained 1 full epoch in 510s: train loss 1.3324, val loss 1.1806, val char 0.6733, non-space 0.4577, pad 0.7685. Samples not readable yet; checkpoint/report gitignored. |
+| 017 | [Held-out portrait evaluation](experiments/asciigpt-heldout-eval.md) | Complete (mixed) | 50-portrait recorded split, same top-k decode. Baseline vs improved: char acc 0.4651 vs 0.3727, non-space 0.0593 vs 0.1997, ink F1 0.3530 vs 0.4963, blank acc 0.7205 vs 0.4692; unseen-35 subset shows same pattern. 15/50 had historical training overlap; improved is better on ink scores but worse on overall and blank scores, and neither is readable. |
 
 ## Adding a run
 

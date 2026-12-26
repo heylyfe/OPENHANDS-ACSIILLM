@@ -146,12 +146,47 @@ text-to-ASCII signal without changing the loss. The validator allows the same so
 have multiple captions for the same artwork, while still rejecting duplicates across
 different sources.
 
-## 6. Practical order for future work
+## 6. What the ASCII-GPT runs showed about the data and teachers (Dec 2026)
+
+- **Text/style mode makes the line-art corpus usable.** `--mode text_style` conditions
+  only on caption text plus a style tag (`line_art`, `portrait`, `object`, `shading`), so
+  the 17,830 accepted line_art rows without source images can train in the same model
+  class. The recorded split `data/state/held_out_lineart.json` holds out 2,000 rows
+  (757 Pickapic, 1,243 SVE; seed 1337) and leaves 15,830 train; overlap is refused.
+- **One epoch is a baseline, not a readable generator.** The 1,016,034-parameter
+  40x20 model (d_model 64, 1 layer, attentive caption encoder, PAD class) got train
+  loss 1.3324, val loss 1.1806, val char accuracy 0.6733 and non-space accuracy 0.4577
+  in one 510s CPU epoch. Samples are sparse glyph fragments and noise; argmax is mostly
+  blank. The caption vocabulary is 13,249 tokens because SVE/Pickapic descriptions are
+  very varied. More epochs, a larger model, or better caption tokenization are needed
+  before claiming readable line-art generation.
+- **Padding and decoding fixes helped, but did not fix readability.** A PAD target class
+  for cells outside the artwork bounding box, a per-cell argmax option, and top-k/temperature
+  defaults removed the `=` collapse; image validation pad accuracy reached 0.9404 and
+  line-art pad accuracy 0.7685. Per-cell argmax can still collapse to a blank grid, so
+  top-k sampling remains the reported sample mode.
+- **The improved image model is mixed on held-out portraits.** On the 50-portrait
+  recorded split it raised non-space accuracy 0.0593 -> 0.1997 and ink F1 0.3530 ->
+  0.4963, but lowered overall char accuracy 0.4651 -> 0.3727 and blank accuracy 0.7205
+  -> 0.4692 (it draws too much ink). 15 of the 50 portraits were already in the accepted
+  image rows used to train both models before the held-out file existed; the unseen-35
+  subset shows the same mixed pattern. Neither model is readable. Details:
+  `experiments/asciigpt-heldout-eval.md`.
+- **Human line art is style/text supervision, not an image teacher.** It has no tone
+  targets and no source images, so it cannot replace the image converters. Use it as
+  text/style pretraining or style coverage; the image teachers still need structural
+  headroom (see sections 1-4). No loss weighting was added.
+
+## 7. Practical order for future work
 
 1. Do not add more loss weighting against the current portrait teacher.
 2. Evaluate any new teacher on the recorded 50-portrait held-out split
-   (`data/state/held_out.json`) before training a student.
+   (`data/state/held_out.json`) before training a student, and train without the 15
+   accepted rows that overlap it when a clean score is needed.
 3. Prefer teachers with higher structural headroom and inspect samples by eye; use the
-   tiny ASCII-GPT baseline as the cheap loop for image+caption experiments.
-4. Add multiple captions where they describe different useful aspects of a source, not
+   tiny ASCII-GPT baselines (image+caption and text/style) as the cheap loops.
+4. Continue text/style line-art training for more epochs / a larger model, using the
+   recorded `data/state/held_out_lineart.json` split; report train/val loss, char
+   accuracy and non-space accuracy, and judge samples by eye.
+5. Add multiple captions where they describe different useful aspects of a source, not
    near-duplicate rephrasings.

@@ -1,4 +1,4 @@
-# ASCII-GPT tiny baseline (run 001)
+# ASCII-GPT tiny runs (001 baseline, 002 improved image, 003 text/style)
 
 **Question.** Does the image+caption -> ASCII training loop work end to end on CPU with
 real accepted dataset rows, real losses and saved samples? This is a working baseline, not
@@ -144,3 +144,80 @@ claim of usable generation.
 - Smoke test: `python scripts/train_asciigpt.py --smoke --out /tmp/smoke.pt --report-dir /tmp/smoke-report`
   trains 2 epochs on a 4-sample synthetic batch; `tests/test_asciigpt_training.py` also
   covers forward/backward, KV-cache generation and the training loop.
+
+## Run 002 - improved image+caption conditioning
+
+**Question.** Can wider conditioning, an attentive caption encoder and an explicit padding
+class fix the greedy collapse and improve non-space accuracy on the same 143 accepted
+image+caption rows (129 train / 14 val, same grouped split, seed 1337)?
+
+```sh
+python scripts/train_asciigpt.py --dataset data/dataset/accepted.jsonl --out data/checkpoints/asciigpt_tiny_v2_001.pt --report-dir data/reports/asciigpt/002-improved-image --preset tiny --d-model 128 --ff 256 --caption-encoder attentive --pad-token --epochs 12 --batch-size 16 --lr 0.003 --weight-decay 0.01 --seed 1337 --sample-count 4 --decode-mode sample --sample-temperature 0.9 --sample-top-k 20
+```
+
+- Model: `tiny` preset widened to d_model=128, dim_feedforward=256, 2 layers, 4 heads;
+  attentive BiGRU caption encoder with attention + mean pooling and a learned caption
+  gain (softplus starts near 2.13); **693,618 parameters**. 48x24 grid.
+- Padding: targets add a PAD class (id 95, 96 classes total) for cells outside the
+  artwork content bounding box; PAD renders as a blank space, never as content. Plain
+  cross-entropy over all cells, no loss weighting.
+- Decode: default sample mode is top-k 20, temperature 0.9; `decode_mode="argmax"`
+  (CLI `--decode-mode argmax`) is the per-cell argmax option. Old run 001 checkpoints
+  still load strictly with the legacy 95-class head.
+- Training: 12 epochs, batch 16, AdamW lr 0.003, weight decay 0.01, seed 1337, 193.95s
+  on CPU. Checkpoint `data/checkpoints/asciigpt_tiny_v2_001.pt` (gitignored, never
+  overwritten); report `data/reports/asciigpt/002-improved-image/report.{md,json}`.
+
+| epoch | train_loss | train_char_acc | val_loss | val_char_acc | val_ink_acc | val_pad_acc | seconds |
+|---|---|---|---|---|---|---|---|
+| 1 | 2.5612 | 0.437 | 1.290907 | 0.6832 | 0.4269 | 0.9482 | 18.53 |
+| 3 | 1.3807 | 0.593 | 1.169173 | 0.6954 | 0.4816 | 0.9512 | 15.28 |
+| 6 | 1.3004 | 0.597 | 1.095288 | 0.7041 | 0.5034 | 0.9478 | 14.13 |
+| 9 | 1.2550 | 0.626 | 1.086098 | 0.7036 | 0.4971 | 0.9504 | 16.40 |
+| 12 | 1.2859 | 0.591 | 1.072174 | 0.7026 | 0.5068 | 0.9404 | 16.44 |
+
+Final: train loss **1.2859** (2.5612 -> 1.2859), val loss **1.0722** (1.2909 ->
+1.0722), val char accuracy **0.7026**, non-space accuracy **0.5068**, padding accuracy
+**0.9404**. Against run 001 (val loss 1.0371, val char 0.7046, non-space 0.4872): non-space
+accuracy is +0.0196, but val loss and char accuracy are slightly worse (the improved head
+has an extra PAD class, so the loss is over 96 classes, not the same 95-class scale).
+This is a mixed result, not a clear win.
+
+Sample pairs are in `data/reports/asciigpt/002-improved-image/` for
+`object_2a530f4776`, `object_d15708197f`, `object_a2a099538a` and `object_99c38b2583`
+(each `sample_*_target.txt`, `sample_*_generated.txt`, `sample_*_greedy.txt`). Top-k
+samples have more ink than run 001 and do not collapse to `=`, but they are still messy
+blocks of glyphs, not readable pictures. Per-cell argmax now predicts padding correctly
+(`val_pad_acc` 0.94) and therefore collapses to a mostly blank grid rather than `=`.
+
+## Run 003 - text/style line-art training
+
+**Question.** Can the 17,830 human line-art accepted rows (6,858 Pickapic + 10,969 SVE
++ 3 project) train without source images using only a caption and a style tag? This is
+the `--mode text_style` path; image+caption mode is unchanged.
+
+- Split: `data/state/held_out_lineart.json`, recorded like the portrait split (seed
+  1337): **2,000 held out** (757 Pickapic, 1,243 SVE) and **15,830 train** (6,101
+  Pickapic, 9,726 SVE, 3 project). Training refuses overlap or missing ids.
+- Command (one full epoch over every training row; wall clock was 510s on CPU):
+
+```sh
+python scripts/train_asciigpt.py --mode text_style --categories line_art --split-file data/state/held_out_lineart.json --dataset data/dataset/accepted.jsonl --out data/checkpoints/asciigpt_lineart_text_001.pt --report-dir data/reports/asciigpt/003-lineart-text --preset tiny --grid-cols 40 --grid-rows 20 --d-model 64 --layers 1 --ff 128 --caption-encoder attentive --pad-token --epochs 1 --batch-size 64 --lr 0.005 --weight-decay 0.01 --seed 1337 --sample-count 4 --decode-mode sample --sample-temperature 0.9 --sample-top-k 20
+```
+
+- Model: same `AsciiGPT` class with `conditioning="text_style"` (no image encoder;
+  caption vector + style embedding prefix). 40x20 grid, d_model=64, 1 layer, 4 heads,
+  attentive caption encoder, PAD class, **1,016,034 parameters**; most parameters are the
+  13,249-token caption embedding because SVE/Pickapic captions are very varied.
+- Loss: plain cross-entropy, no weighting. Batch 64, AdamW lr 0.005, weight decay 0.01.
+- Result: train loss **1.3324**, val loss **1.1806**, val char accuracy **0.6733**,
+  non-space accuracy **0.4577**, padding accuracy **0.7685** (val char accuracy 0.6544
+  on train batches). Checkpoint `data/checkpoints/asciigpt_lineart_text_001.pt`
+  (gitignored, never overwritten); report `data/reports/asciigpt/003-lineart-text/`.
+
+Samples are saved for `lineart_f334d85ba1`, `lineart_50a61b964c`, `lineart_f44911dbec`
+and `lineart_e381ba3f4f` as target/generated/greedy text files in
+`data/reports/asciigpt/003-lineart-text/`. Generated grids show sparse glyph fragments
+and noise; per-cell argmax is mostly blank. They are not readable line art after one
+epoch on CPU. The corpus is usable as text/style training data, but one epoch of this
+small model is a baseline, not a usable generator.
