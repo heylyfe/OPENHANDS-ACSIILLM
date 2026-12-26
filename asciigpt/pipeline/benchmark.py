@@ -62,10 +62,19 @@ def select_test_items(config, *, test_fraction: float = 0.3, seed: int = 1337, i
     if ids:
         wanted = set(ids)
         return [item for item in items if item.id in wanted]
+    from ..held_out import load_held_out_ids
+
+    recorded = load_held_out_ids(config)
+    if recorded:
+        wanted = set(recorded)
+        chosen = [item for item in items if item.id in wanted and item.resolved_path(repo_root).exists()]
+        if len(chosen) >= 2:
+            log.info("benchmarking on the %d portraits in the recorded held-out split", len(chosen))
+            return chosen
     held_out = finetune_val_ids(config)
     if held_out:
         wanted = set(held_out)
-        chosen = [item for item in items if item.id in wanted]
+        chosen = [item for item in items if item.id in wanted and item.resolved_path(repo_root).exists()]
         if len(chosen) >= 2:
             log.info("benchmarking on the %d portraits held out by the fine-tune", len(chosen))
             return chosen

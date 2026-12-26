@@ -437,18 +437,18 @@ def finetune(
     from ..sources import SourceManifest
 
     manifest = SourceManifest(config.path("paths.sources") / "manifest.jsonl", repo_root)
-    items = manifest.items("face")
+    items = [item for item in manifest.items("face") if item.resolved_path(repo_root).exists()]
     if max_items:
         items = items[:max_items]
     if len(items) < 4:
         raise RuntimeError(f"need at least 4 portraits to fine-tune, found {len(items)}")
 
-    # Hold out portraits for validation, deterministically.
-    ordered = sorted(items, key=lambda i: i.id)
-    rng = random.Random(seed)
-    rng.shuffle(ordered)
-    n_val = max(2, int(round(len(ordered) * val_fraction)))
-    val_items, train_items = ordered[:n_val], ordered[n_val:]
+    # Use the recorded held-out split when present; otherwise shuffle by seed.
+    from ..held_out import split_portrait_items
+
+    train_items, val_items, split_source = split_portrait_items(
+        config, items, seed=seed, val_fraction=val_fraction
+    )
 
     cache_dir = config.path("paths.staging") / "finetune_cache"
     train_meta = build_cache(
@@ -609,6 +609,7 @@ def finetune(
         "freeze": freeze,
         "train_items": [entry["id"] for entry in train_meta["items"]],
         "val_items": [entry["id"] for entry in val_meta["items"]],
+        "split_source": split_source,
         "steps": steps,
         "batch_size": batch_size,
         "lr": lr,
