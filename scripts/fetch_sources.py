@@ -64,17 +64,41 @@ def map_license(short_name: str) -> str | None:
     return None
 
 
+RETRYABLE_API_ERRORS = (
+    "too-busy",
+    "ratelimited",
+    "rate-limited",
+    "timeout",
+    "internal-error",
+    "readonly",
+    "maxlag",
+)
+
+
 def api_get(params: dict, attempts: int = 4) -> dict:
     url = f"{API}?{urllib.parse.urlencode({**params, 'format': 'json'})}"
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(attempts):
         try:
             with urllib.request.urlopen(request, timeout=45) as response:
-                return json.load(response)
+                data = json.load(response)
         except urllib.error.HTTPError as exc:
             if exc.code != 429 or attempt == attempts - 1:
                 raise
             time.sleep(5 * (attempt + 1))
+            continue
+        error = data.get("error") if isinstance(data, dict) else None
+        if error:
+            code = str(error.get("code", "")).lower()
+            # Wikimedia answers HTTP 200 with an error object when the search
+            # cluster is busy. Returning it as data made search_files look like
+            # "no results", so batches silently added nothing.
+            retryable = any(marker in code for marker in RETRYABLE_API_ERRORS)
+            if retryable and attempt < attempts - 1:
+                time.sleep(4 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Commons API error for {params.get('titles') or params.get('gsrsearch')!r}: {error.get('code')}: {error.get('info')}")
+        return data
     raise RuntimeError("unreachable")
 
 
