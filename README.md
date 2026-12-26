@@ -25,6 +25,8 @@ pip install -r requirements.txt
 ./scripts/setup_asciinet.sh                     # pinned AsciiNet code + verified weights
 python scripts/fetch_sources.py configs/sources/portraits.json
 python scripts/import_lineart.py data/human_lineart
+python scripts/import_pickapic.py                # research_only, not stated licence
+python scripts/import_sve.py --all --min-quality 0 --canvas 64x32   # research_only, CC BY-NC 4.0
 python -m asciigpt finetune --cols 128 --steps 200
 python -m asciigpt benchmark --cols 128         # released vs fine-tuned, held-out portraits
 python -m asciigpt generate                     # batch, resumable
@@ -50,6 +52,7 @@ Start with [docs/dataset-pipeline.md](docs/dataset-pipeline.md). The portrait ex
 | 009 | Captioned dataset growth | Complete | Source pool grown to 258 manifest rows and 213 accepted rows, all with hand-written captions: 34 face, 35 general_object, 74 detailed_shading, 70 line_art (67 from the pinned SVE revision, CC BY-NC 4.0 research_only, plus 3 project drawings). |
 | 010 | [Portrait fine-tune v9](docs/portrait-finetune.md) | Complete (rejected) | 61 portraits (49 train / 12 held out), no-fade teacher, `inverse_sqrt` loss. Best snapshot step 75: composite +0.0402, wins 10/12, but 95% CI -0.0015 to +0.0900 and edge F1 -0.0172. Student matches the teacher ceiling; v10 tries edge-cell loss weighting. |
 | 011 | [Portrait fine-tune v10](docs/portrait-finetune.md) | Complete (rejected) | Same split and teacher as v9 with `inverse_sqrt_edge` contour-cell weighting. Best snapshot step 100: composite 0.3598, edge F1 0.619, both below v9; not benchmarked. v11 adds a differentiable brightness-gradient loss term. |
+| 012 | [Human ASCII art imports](docs/dataset-pipeline.md#11-human-ascii-art-imports-research-only) | Complete | Pickapic ASCII (`wendlerc/pickapic-ascii-art-small`, revision `91f84f17...`, licence not stated → `research_only`): 6,858 of 10,000 rows imported and all 6,858 pass validation. SVE full import (revision `6a4f4b75...`, CC BY-NC 4.0 → `research_only`): 12,122 originals fit 64×32 imported with source descriptions, 10,969 accepted. Both importers keep bulk files out of git and record revision/SHA/provenance. |
 
 ## Adding a run
 

@@ -253,8 +253,8 @@ python -m asciigpt benchmark --cols 128
 - **The internal Grainrad reproduction is fitted, not exact.** It agrees with saved exports on 92.8% of cells (96.6% with blocks). It is used for shading only and should be replaced by real Grainrad output when available.
 - **BLIP captions are weak.** They describe the dominant subject in a short phrase, not composition or lighting. Rows captioned by BLIP are flagged for review and are not treated as curated data.
 - **Composite scores are heuristic.** Face IoU uses the brightest ASCII region as a proxy for the face, which fails on dark portraits and on subjects with bright clothing. Use them to sort the review queue.
-- **Licences are recorded, not enforced.** `research_only` rows (SVE, CC BY-NC) must not be redistributed. `export` keeps the licence on every row and lists them in the dataset card.
-- **The fine-tuning set is small and the held-out set smaller.** The v9/v10 split has 61 curated portraits, 49 for training and 12 held out. Twelve images still leave the bootstrap CI for a +0.04 composite delta touching zero; more held-out portraits are the cheapest way to make the acceptance test conclusive.
+- **Licences are recorded, not enforced.** `research_only` rows must not be redistributed: SVE is CC BY-NC 4.0, and Pickapic ASCII declares no licence on its Hugging Face card. `export` keeps the licence on every row and lists them in the dataset card.
+- **The fine-tuning set is small and the held-out set smaller.** The portrait pool now has 110 sources with curated captions; the recorded split in `data/state/held_out.json` (seed 1337) holds out 50 portraits and leaves 60 for training. The v9/v10/v11 runs used the earlier 61-portrait pool (49 train / 12 held out) and are kept for history; no new loss tricks are being tried because v9/v10 showed the teacher ceiling.
 - **The teacher is the released model.** The portrait fine-tune learns to imitate a background-faded AsciiNet render, so it cannot exceed what that teacher can express; it only learns to spend glyphs on the face instead of the background.
 - **Released AsciiNet is weak at tone.** On the four object sources its tone correlation with the photo ranged from -0.16 to 0.40 and two of four failed the quality gate. That is why shading goes to Grainrad and objects are the smallest category.
 - **Validation must not share a cache with training.** An earlier fine-tune run reused one teacher cache for both splits, so the reported validation accuracy was measured on training images. Caches are now per split and the run refuses to start if the two id sets overlap.
@@ -297,10 +297,48 @@ Practical notes:
   fine at small scale; the category is a config line away from switching.
 - **Watch the rejection reasons, not just the count.** A jump in `tone_mismatch` usually
   means a crop change; a jump in `duplicate` means the source pool is too narrow.
-- **Keep the held-out portraits out.** The fine-tune report at `data/reports/training/asciinet_face_finetuned.json` lists `val_items`, the held-out split used for the benchmark; dataset rows should not come from them.
+- **Keep the held-out portraits out.** The recorded `data/state/held_out.json` split (50 of 110 portraits) is used first by both `finetune` and `benchmark`, and `finetune` refuses if its validation ids overlap training. Dataset rows should not come from them; the fine-tune report's `val_items` is only a fallback for older runs.
 
 ## 10. Extending the pipeline
 
 - **New category**: add a category block in `configs/pipeline.yaml`, an `id_prefixes` entry, and register sources with that category in the manifest. If it needs a new converter, implement it in `asciigpt/converters/` and register the type in `registry.py`.
 - **Real Grainrad**: save a few of its exports next to their source images and run `python -m asciigpt verify-grainrad --samples <dir>`; if agreement is high, switch the `grainrad` converter's `backend` to the external command.
 - **Different checkpoint**: point a converter's `checkpoint` at a new file. Checkpoints are read-only inputs; nothing in the pipeline writes to `data/checkpoints/` except `finetune --out`.
+
+## 11. Human ASCII art imports (research only)
+
+### Pickapic ASCII
+
+- Dataset: `wendlerc/pickapic-ascii-art-small`, pinned revision `91f84f172bf3b8ed05fd70fe95c910a6fcd2d9bc`, 10,000 rows
+  (parquet SHA-256 `ed3dd5c6e53175d8190be44c976bbf8b0ccdead86ecee8427556fc43ed05ffea`), 29 MB.
+- Licence: **not stated on the Hugging Face card** (card metadata has no licence field; the underlying
+  Pick-a-Pic dataset also states none, and PickScore code being MIT does not set a data licence).
+  Imported as `research_only` / non-redistributable, with licence note in every row's provenance.
+  The referenced adapter `wendlerc/asciiart-mistral-7b-v2-qlora-64-16-padtok` (revision
+  `e3272797fc142c8e4763ff5874be10c5ab061f67`) also has card licence `More Information Needed`; its base
+  `unsloth/mistral-7b-v0.2-bnb-4bit` (revision `27d5a4f8d90ae28609b31b72770ce15caf537084`) is Apache-2.0.
+- Importer: `scripts/import_pickapic.py` downloads/verifies the pinned parquet, writes ASCII text under
+  `data/sources/pickapic/ascii/` (gitignored, with `data/raw/`), and upserts manifest rows with
+  provenance: dataset id/revision/SHA, original row index, image UID and source image URL (images are
+  not downloaded), caption source, and `license: research_only`.
+- Quality/safety checks: caption 6-90 words (matches validator), no placeholder phrases, keyword
+  filter for explicit/unsupported captions; printable ASCII only; 4-120 rows; max 200 columns; at
+  least 2% ink; exact duplicate ASCII rejected (first kept).
+- Counts (local run): 10,000 rows scanned, **6,858 imported and 6,858 accepted by validation**.
+  Import rejections: 2,479 captions shorter than 6 words, 61 longer than 90, 32 unsafe captions,
+  590 duplicate artworks, 5 placeholder captions (3,142 rows rejected in total).
+
+### SVE originals
+
+- Dataset: `p-hoep/ascii-art-sve-10k`, pinned revision `6a4f4b75df9cf6457de8c8314a328ba040e8999c`,
+  CC BY-NC 4.0, `research_only`.
+- Importer: `scripts/import_sve.py --all --min-quality 0 --canvas 64x32` imports all **12,122** original
+  printable-ASCII drawings that fit 64×32. SVE has no captions in the usual sense, so its
+  `description` column is used as the source caption (`caption_source: sve_description`); the 67
+  hand-curated captions in `data/sources/lineart/captions.jsonl` still win where present.
+  The older 80×40 import left 15 rows in the manifest that do not fit 64×32; with those, validation
+  saw 12,137 SVE rows.
+- Counts (local run): **10,969 SVE rows accepted**. Rejections: 825 near-duplicates, 339 too short
+  (fewer than 4 rows after trailing whitespace cleanup), 4 placeholder captions, 1 too little ink.
+  Artwork files stay in `data/sve_lineart/` (gitignored); imported manifest rows are local and not
+  committed because the licence is non-redistributable.
