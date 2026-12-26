@@ -346,6 +346,10 @@ def _pad_accuracy(logits: torch.Tensor, targets: torch.Tensor, pad_id: int | Non
     return float((predictions[mask] == targets[mask]).float().mean().item())
 
 
+def _clone_state(model: AsciiGPT) -> dict[str, torch.Tensor]:
+    return {key: value.detach().clone() for key, value in model.state_dict().items()}
+
+
 def train_epochs(
     model: AsciiGPT,
     data: EncodedData,
@@ -357,17 +361,49 @@ def train_epochs(
     lr: float,
     weight_decay: float,
     seed: int,
+    lr_schedule: str = "constant",
+    min_lr_ratio: float = 0.1,
+    start_epoch: int = 1,
+    initial_history: list[dict[str, Any]] | None = None,
+    initial_step_losses: list[dict[str, Any]] | None = None,
+    initial_step: int = 0,
+    optimizer_state: dict[str, Any] | None = None,
+    scheduler_state: dict[str, Any] | None = None,
+    best_epoch: int | None = None,
+    best_val_loss: float | None = None,
+    best_state: dict[str, torch.Tensor] | None = None,
+    snapshot_callback: Any = None,
+    snapshot_extra: dict[str, Any] | None = None,
     log: Any = print,
 ) -> dict[str, Any]:
+    if lr_schedule not in ("constant", "cosine", "plateau"):
+        raise ValueError(f"unknown lr_schedule {lr_schedule!r}; expected constant, cosine or plateau")
+    if start_epoch > epochs:
+        raise ValueError(f"nothing to train: start_epoch={start_epoch} is past target epochs={epochs}")
     torch.manual_seed(seed)
-    generator = torch.Generator().manual_seed(seed)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-    history: list[dict[str, Any]] = []
-    step_losses: list[dict[str, float]] = []
-    global_step = 0
+    if optimizer_state is not None:
+        optimizer.load_state_dict(optimizer_state)
+    scheduler: Any = None
+    if lr_schedule == "cosine":
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max(1, epochs), eta_min=lr * float(min_lr_ratio)
+        )
+    elif lr_schedule == "plateau":
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5, patience=3, min_lr=lr * float(min_lr_ratio)
+        )
+    if scheduler is not None and scheduler_state is not None:
+        scheduler.load_state_dict(scheduler_state)
+    history: list[dict[str, Any]] = list(initial_history or [])
+    step_losses: list[dict[str, Any]] = list(initial_step_losses or [])
+    global_step = int(initial_step)
     start = time.time()
-    for epoch in range(1, epochs + 1):
+    for epoch in range(start_epoch, epochs + 1):
         epoch_start = time.time()
+        current_lr = float(optimizer.param_groups[0]["lr"])
+        # Per-epoch generator makes resume deterministic without saving RNG state.
+        generator = torch.Generator().manual_seed(seed + epoch * 1009)
         model.train()
         order = torch.randperm(len(train_idx), generator=generator).tolist()
         train_losses: list[float] = []
@@ -414,6 +450,7 @@ def train_epochs(
             val_ink_acc = float(np.mean(ink_accs))
         entry = {
             "epoch": epoch,
+            "lr": round(current_lr, 8),
             "train_loss": round(float(np.mean(train_losses)) if train_losses else 0.0, 6),
             "train_char_acc": round(float(np.mean(train_accs)) if train_accs else 0.0, 4),
             "val_loss": None if math.isnan(val_loss) else round(val_loss, 6),
@@ -427,18 +464,56 @@ def train_epochs(
             "steps": len(train_losses),
             "seconds": round(time.time() - epoch_start, 2),
         }
+        selection_value = val_loss if val_idx else entry["train_loss"]
+        if not math.isnan(selection_value) and (
+            best_val_loss is None or float(selection_value) < float(best_val_loss)
+        ):
+            best_val_loss = float(selection_value)
+            best_epoch = epoch
+            best_state = _clone_state(model)
+        if scheduler is not None:
+            if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                scheduler.step(float(selection_value) if not math.isnan(selection_value) else 0.0)
+            else:
+                scheduler.step()
+        entry["lr_after"] = round(float(optimizer.param_groups[0]["lr"]), 8)
         history.append(entry)
         log(
-            f"epoch {epoch:02d}/{epochs} train_loss={entry['train_loss']:.4f} "
+            f"epoch {epoch:02d}/{epochs} lr={entry['lr']:.6f} train_loss={entry['train_loss']:.4f} "
             f"val_loss={entry['val_loss']} val_acc={entry['val_char_acc']} "
             f"val_ink_acc={entry['val_ink_acc']} val_pad_acc={entry['val_pad_acc']} "
-            f"({entry['seconds']}s)"
+            f"best_epoch={best_epoch} ({entry['seconds']}s)"
         )
+        if snapshot_callback is not None:
+            payload: dict[str, Any] = {
+                "epoch": epoch,
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+                "scheduler_state": scheduler.state_dict() if scheduler is not None else None,
+                "history": [dict(item) for item in history],
+                "step_losses": list(step_losses),
+                "steps": global_step,
+                "best_epoch": best_epoch,
+                "best_val_loss": best_val_loss,
+                "best_state": best_state,
+                "lr_schedule": lr_schedule,
+                "min_lr_ratio": min_lr_ratio,
+            }
+            if snapshot_extra:
+                payload.update(snapshot_extra)
+            snapshot_callback(payload)
+    if best_state is None:
+        best_state = _clone_state(model)
+        best_epoch = epochs
     return {
         "history": history,
         "step_losses": step_losses,
         "steps": global_step,
         "elapsed_seconds": round(time.time() - start, 2),
+        "best_epoch": best_epoch,
+        "best_val_loss": best_val_loss,
+        "best_state": best_state,
+        "selected_metric": "val_loss" if val_idx else "last_epoch",
     }
 
 
@@ -465,6 +540,7 @@ def _write_sample_outputs(
     top_k: int = 20,
     seed: int = 1337,
     decode_mode: str = "sample",
+    confidence_threshold: float = 0.6,
 ) -> list[dict[str, Any]]:
     if not sample_indices:
         return []
@@ -481,6 +557,7 @@ def _write_sample_outputs(
             top_k=top_k,
             generator=generator,
             decode_mode=decode_mode,
+            confidence_threshold=confidence_threshold,
         )
         greedy = model.generate(
             None, data.captions[batch], style_ids=data.styles[batch], decode_mode="argmax"
@@ -493,6 +570,7 @@ def _write_sample_outputs(
             top_k=top_k,
             generator=generator,
             decode_mode=decode_mode,
+            confidence_threshold=confidence_threshold,
         )
         greedy = model.generate(data.images[batch], data.captions[batch], decode_mode="argmax")
     samples: list[dict[str, Any]] = []
@@ -518,6 +596,7 @@ def _write_sample_outputs(
             "target": data.targets_text[index],
             "greedy": greedy_text,
             "decode_mode": decode_mode,
+            "confidence_threshold": confidence_threshold if decode_mode == "confidence" else None,
         }
         if data.style_tags:
             sample["style"] = data.style_tags[index]
@@ -540,6 +619,7 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         f"- Excluded rows: {report['excluded']}",
         f"- Vocabulary: {report['vocab_size']} caption tokens",
         f"- Elapsed: {report['training']['elapsed_seconds']}s",
+        f"- Checkpoint selection: {report.get('selection', {})}",
         f"- Checkpoint: `{report['checkpoint']}`",
         f"- Sample decoding: {report.get('sampling', {'mode': 'greedy'})}",
         "",
@@ -565,7 +645,15 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
             sample["target"],
             "```",
             "",
-            "Generated (" + ("per-cell argmax" if sample.get("decode_mode") == "argmax" else "top-k temperature sample") + "):",
+            "Generated (" + (
+                "per-cell argmax"
+                if sample.get("decode_mode") == "argmax"
+                else (
+                    f"confidence hybrid, threshold {sample.get('confidence_threshold')}"
+                    if sample.get("decode_mode") == "confidence"
+                    else "top-k temperature sample"
+                )
+            ) + "):",
             "```text",
             sample["generated"],
             "```",
@@ -598,6 +686,11 @@ def run_training(
     sample_temperature: float,
     sample_top_k: int,
     decode_mode: str = "sample",
+    confidence_threshold: float = 0.6,
+    lr_schedule: str = "constant",
+    min_lr_ratio: float = 0.1,
+    snapshot_dir: str | Path | None = None,
+    resume_from: str | Path | None = None,
     limit: int | None,
     overwrite: bool,
     command: str,
@@ -610,12 +703,27 @@ def run_training(
 ) -> dict[str, Any]:
     if mode not in ("image_caption", "text_style"):
         raise ValueError(f"unknown conditioning mode {mode!r}")
+    if lr_schedule not in ("constant", "cosine", "plateau"):
+        raise ValueError(f"unknown lr_schedule {lr_schedule!r}; expected constant, cosine or plateau")
+    if not 0.0 <= float(confidence_threshold) <= 1.0:
+        raise ValueError("confidence_threshold must be between 0 and 1")
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
     out_path = Path(out_path)
     if out_path.exists() and not overwrite:
         raise FileExistsError(f"{out_path} exists; training never overwrites checkpoints (pass --overwrite)")
+    resume_payload: dict[str, Any] | None = None
+    resume_path: Path | None = None
+    if resume_from:
+        resume_path = Path(resume_from)
+        if not resume_path.is_absolute():
+            resume_path = Path(repo_root) / resume_path
+        if not resume_path.exists():
+            raise FileNotFoundError(f"resume checkpoint not found: {resume_path}")
+        resume_payload = torch.load(resume_path, map_location="cpu", weights_only=False)
+        if not isinstance(resume_payload, dict) or "model_state" not in resume_payload:
+            raise ValueError(f"not an ASCII-GPT training snapshot: {resume_path}")
     held_out_path: Path | None = None
     held_out_dropped: list[str] = []
     if mode == "text_style":
@@ -694,6 +802,85 @@ def run_training(
         f"grid {config.grid_cols}x{config.grid_rows}, vocab {len(data.vocab)}"
         + (f", styles {data.style_vocab}" if mode == "text_style" else "")
     )
+    snapshot_paths: list[str] = []
+    snapshot_callback: Any = None
+    snapshot_dir_path: Path | None = None
+    if snapshot_dir:
+        snapshot_dir_path = Path(snapshot_dir)
+        if not snapshot_dir_path.is_absolute():
+            snapshot_dir_path = Path(repo_root) / snapshot_dir_path
+        ensure_dir(snapshot_dir_path)
+
+        def _snapshot_callback(payload: dict[str, Any]) -> None:
+            path = snapshot_dir_path / f"{out_path.stem}_epoch_{int(payload['epoch']):02d}.pt"
+            if path.exists():
+                raise FileExistsError(
+                    f"{path} exists; snapshots never overwrite checkpoints"
+                )
+            snapshot_payload = {
+                **payload,
+                "config": config.to_dict(),
+                "vocab": data.vocab,
+                "style_vocab": data.style_vocab if mode == "text_style" else {},
+                "command": command,
+                "created_at": now_iso(),
+            }
+            torch.save(snapshot_payload, path)
+            snapshot_paths.append(str(path))
+
+        snapshot_callback = _snapshot_callback
+    start_epoch = 1
+    initial_history: list[dict[str, Any]] | None = None
+    initial_step_losses: list[dict[str, Any]] | None = None
+    initial_step = 0
+    optimizer_state: dict[str, Any] | None = None
+    scheduler_state: dict[str, Any] | None = None
+    best_epoch: int | None = None
+    best_val_loss: float | None = None
+    best_state: dict[str, torch.Tensor] | None = None
+    resumed_from_str: str | None = None
+    if resume_payload is not None:
+        saved_config = resume_payload.get("config") or {}
+        for field in (
+            "grid_cols", "grid_rows", "d_model", "n_layers", "n_heads",
+            "dim_feedforward", "caption_dim", "caption_max_len",
+            "caption_encoder", "use_pad_token", "style_vocab_size",
+        ):
+            if field in saved_config and getattr(config, field) != saved_config[field]:
+                raise ValueError(
+                    f"resume checkpoint config mismatch for {field}: "
+                    f"checkpoint={saved_config[field]!r}, current={getattr(config, field)!r}"
+                )
+        if saved_config.get("conditioning", mode) != mode:
+            raise ValueError(
+                f"resume checkpoint conditioning mismatch: "
+                f"checkpoint={saved_config.get('conditioning')!r}, current={mode!r}"
+            )
+        if resume_payload.get("vocab") != data.vocab:
+            raise ValueError("resume checkpoint vocabulary does not match dataset/split")
+        current_style_vocab = data.style_vocab if mode == "text_style" else {}
+        if resume_payload.get("style_vocab", {}) != current_style_vocab:
+            raise ValueError("resume checkpoint style vocabulary does not match dataset/split")
+        model.load_state_dict(resume_payload["model_state"], strict=True)
+        start_epoch = int(resume_payload.get("epoch", 0)) + 1
+        if start_epoch > epochs:
+            raise ValueError(
+                f"resume checkpoint is already at epoch {start_epoch - 1}; "
+                f"choose a larger --epochs than {epochs}"
+            )
+        initial_history = resume_payload.get("history")
+        initial_step_losses = resume_payload.get("step_losses")
+        initial_step = int(resume_payload.get("steps", 0))
+        optimizer_state = resume_payload.get("optimizer_state")
+        scheduler_state = resume_payload.get("scheduler_state")
+        best_epoch = resume_payload.get("best_epoch")
+        best_val_loss = resume_payload.get("best_val_loss")
+        best_state = resume_payload.get("best_state")
+        resumed_from_str = str(resume_path)
+        log(
+            f"resuming from {resume_path} at epoch {start_epoch - 1}/{epochs}; "
+            f"best_epoch={best_epoch} best_val_loss={best_val_loss}"
+        )
     training = train_epochs(
         model,
         data,
@@ -704,7 +891,26 @@ def run_training(
         lr=lr,
         weight_decay=weight_decay,
         seed=seed,
+        lr_schedule=lr_schedule,
+        min_lr_ratio=min_lr_ratio,
+        start_epoch=start_epoch,
+        initial_history=initial_history,
+        initial_step_losses=initial_step_losses,
+        initial_step=initial_step,
+        optimizer_state=optimizer_state,
+        scheduler_state=scheduler_state,
+        best_epoch=best_epoch,
+        best_val_loss=best_val_loss,
+        best_state=best_state,
+        snapshot_callback=snapshot_callback,
         log=log,
+    )
+    selected_best_state = training.pop("best_state", None)
+    if selected_best_state is not None:
+        model.load_state_dict(selected_best_state, strict=True)
+    log(
+        f"selected epoch {training.get('best_epoch')} by {training.get('selected_metric')} "
+        f"(val_loss={training.get('best_val_loss')})"
     )
     report_dir = Path(report_dir)
     ensure_dir(report_dir)
@@ -721,6 +927,7 @@ def run_training(
         top_k=sample_top_k,
         seed=seed,
         decode_mode=decode_mode,
+        confidence_threshold=confidence_threshold,
     )
     ensure_dir(out_path.parent)
     checkpoint = {
@@ -729,6 +936,13 @@ def run_training(
         "vocab": data.vocab,
         "style_vocab": data.style_vocab if mode == "text_style" else {},
         "epochs": epochs,
+        "selected_epoch": training.get("best_epoch"),
+        "selection_metric": training.get("selected_metric"),
+        "best_epoch": training.get("best_epoch"),
+        "best_val_loss": training.get("best_val_loss"),
+        "lr_schedule": lr_schedule,
+        "min_lr_ratio": min_lr_ratio,
+        "resumed_from": resumed_from_str,
         "steps": training["steps"],
         "history": training["history"],
         "command": command,
@@ -776,12 +990,25 @@ def run_training(
             "seed": seed,
             "val_fraction": val_fraction,
             "limit": limit,
+            "lr_schedule": lr_schedule,
+            "min_lr_ratio": min_lr_ratio,
+            "confidence_threshold": confidence_threshold,
+            "snapshot_dir": str(snapshot_dir_path) if snapshot_dir_path is not None else None,
+            "resume_from": resumed_from_str,
         },
+        "selection": {
+            "metric": training.get("selected_metric"),
+            "best_epoch": training.get("best_epoch"),
+            "best_val_loss": training.get("best_val_loss"),
+            "epochs_completed": epochs,
+        },
+        "snapshots": snapshot_paths,
         "training": training,
         "sampling": {
             "mode": decode_mode,
-            "temperature": sample_temperature if decode_mode != "argmax" else 0.0,
-            "top_k": sample_top_k if decode_mode != "argmax" else 0,
+            "temperature": sample_temperature if decode_mode in ("sample", "confidence") else 0.0,
+            "top_k": sample_top_k if decode_mode in ("sample", "confidence") else 0,
+            "confidence_threshold": confidence_threshold if decode_mode == "confidence" else None,
             "seed": seed,
             "argmax_also_saved": True,
             "use_pad_token": config.use_pad_token,

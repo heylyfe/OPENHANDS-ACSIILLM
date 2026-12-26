@@ -97,9 +97,40 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample-top-k", type=int, default=20)
     parser.add_argument(
         "--decode-mode",
-        choices=["sample", "argmax"],
+        choices=["sample", "argmax", "confidence"],
         default="sample",
-        help="sample = top-k temperature (default 0.9/20); argmax = per-cell argmax",
+        help=(
+            "sample = top-k temperature (default 0.9/20); argmax = per-cell argmax; "
+            "confidence = argmax on cells with softmax confidence >= threshold, low-temp sample elsewhere"
+        ),
+    )
+    parser.add_argument(
+        "--confidence-threshold",
+        type=float,
+        default=0.6,
+        help="confidence decode threshold (default 0.6); cells at or above it use argmax",
+    )
+    parser.add_argument(
+        "--lr-schedule",
+        choices=["constant", "cosine", "plateau"],
+        default="constant",
+        help="learning-rate schedule across epochs (default constant)",
+    )
+    parser.add_argument(
+        "--min-lr-ratio",
+        type=float,
+        default=0.1,
+        help="minimum LR as a fraction of --lr for cosine/plateau schedules (default 0.1)",
+    )
+    parser.add_argument(
+        "--snapshot-dir",
+        default=None,
+        help="directory for unique per-epoch training snapshots (resume with --resume-from)",
+    )
+    parser.add_argument(
+        "--resume-from",
+        default=None,
+        help="resume training from a per-epoch snapshot saved with --snapshot-dir",
     )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--overwrite", action="store_true")
@@ -143,6 +174,11 @@ def main(argv: list[str] | None = None) -> int:
             sample_temperature=args.sample_temperature,
             sample_top_k=args.sample_top_k,
             decode_mode=args.decode_mode,
+            confidence_threshold=args.confidence_threshold,
+            lr_schedule=args.lr_schedule,
+            min_lr_ratio=args.min_lr_ratio,
+            snapshot_dir=args.snapshot_dir,
+            resume_from=args.resume_from,
             limit=args.limit,
             overwrite=args.overwrite,
             command=command,
@@ -152,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             held_out_file=args.held_out_file,
             drop_held_out=args.drop_held_out,
         )
-    except (FileExistsError, RuntimeError, ValueError) as exc:
+    except (FileExistsError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0

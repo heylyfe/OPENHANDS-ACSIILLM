@@ -448,6 +448,7 @@ class AsciiGPT(nn.Module):
         top_k: int | None = None,
         generator: torch.Generator | None = None,
         decode_mode: str | None = None,
+        confidence_threshold: float | None = None,
     ) -> torch.Tensor:
         """Decode with KV cache.
 
@@ -455,8 +456,11 @@ class AsciiGPT(nn.Module):
         when those arguments are not given, so decoding does not collapse to a
         constant grid. ``decode_mode="argmax"`` (aliases ``greedy``,
         ``per_cell_argmax``) picks the top character independently at each
-        cell. Passing ``temperature=0`` with no explicit mode keeps the old
-        greedy call working.
+        cell. ``decode_mode="confidence"`` uses per-cell argmax on cells whose
+        top softmax probability is at least ``confidence_threshold`` (default
+        0.6) and low-temperature top-k sampling elsewhere (default temp 0.5,
+        top-k 10). Passing ``temperature=0`` with no explicit mode keeps the
+        old greedy call working.
 
         ``images`` and ``style_ids`` are optional only when the matching
         conditioning mode is active: image mode needs ``images``, text/style
@@ -472,13 +476,26 @@ class AsciiGPT(nn.Module):
             mode = "argmax"
         elif mode in ("sample", "top_k", "topk", "top_k_temperature"):
             mode = "sample"
+        elif mode in ("confidence", "hybrid", "mid"):
+            mode = "confidence"
         else:
-            raise ValueError(f"unknown decode_mode {decode_mode!r}; expected 'sample' or 'argmax'")
-        if mode == "sample":
-            sample_temperature = 0.9 if temperature is None else float(temperature)
+            raise ValueError(
+                f"unknown decode_mode {decode_mode!r}; expected 'sample', 'argmax' or 'confidence'"
+            )
+        threshold = 0.6 if confidence_threshold is None else float(confidence_threshold)
+        if mode == "confidence" and not 0.0 <= threshold <= 1.0:
+            raise ValueError("confidence_threshold must be between 0 and 1")
+        if mode in ("sample", "confidence"):
+            if mode == "confidence":
+                sample_temperature = 0.5 if temperature is None else float(temperature)
+                sample_top_k = 10 if top_k is None else int(top_k)
+            else:
+                sample_temperature = 0.9 if temperature is None else float(temperature)
+                sample_top_k = 20 if top_k is None else int(top_k)
             if sample_temperature <= 0:
-                raise ValueError("sample decode needs temperature > 0; use decode_mode='argmax'")
-            sample_top_k = 20 if top_k is None else int(top_k)
+                raise ValueError(
+                    f"{mode} decode needs temperature > 0; use decode_mode='argmax'"
+                )
         else:
             sample_temperature = 0.0
             sample_top_k = 0
@@ -499,9 +516,7 @@ class AsciiGPT(nn.Module):
         )
         mask = self._causal_mask(3, device)
 
-        def choose(logits: torch.Tensor) -> torch.Tensor:
-            if mode == "argmax":
-                return logits.argmax(dim=-1)
+        def sample_token(logits: torch.Tensor) -> torch.Tensor:
             scaled = logits / max(sample_temperature, 1e-5)
             if sample_top_k > 0 and sample_top_k < scaled.shape[-1]:
                 values, indices = torch.topk(scaled, sample_top_k, dim=-1)
@@ -510,6 +525,16 @@ class AsciiGPT(nn.Module):
                 return indices.gather(-1, picked.unsqueeze(-1)).squeeze(-1)
             probs = torch.softmax(scaled, dim=-1)
             return torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
+
+        def choose(logits: torch.Tensor) -> torch.Tensor:
+            if mode == "argmax":
+                return logits.argmax(dim=-1)
+            if mode == "confidence":
+                probs = torch.softmax(logits, dim=-1)
+                max_probs, argmax_ids = probs.max(dim=-1)
+                sampled = sample_token(logits)
+                return torch.where(max_probs >= threshold, argmax_ids, sampled)
+            return sample_token(logits)
 
         x = prefix
         caches: list[tuple[torch.Tensor, torch.Tensor] | None] = []
