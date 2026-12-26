@@ -72,6 +72,65 @@ def test_process_candidate_records_licence_and_revision(tmp_path, monkeypatch):
     assert item.path.endswith("images/Example_jpg.jpg")
 
 
+def test_restore_missing_files_downloads_recorded_commons_title(tmp_path, monkeypatch):
+    from asciigpt.sources import SourceItem
+
+    module = _load_script()
+    manifest = SourceManifest(tmp_path / "manifest.jsonl", tmp_path)
+    manifest.upsert(SourceItem(
+        id="portrait_old", path="images/old.jpg", category="face", kind="image",
+        license="public_domain", extra={"commons_title": "File:Old portrait.jpg"},
+    ))
+    manifest.upsert(SourceItem(
+        id="portrait_present", path="images/present.jpg", category="face", kind="image",
+        license="public_domain", extra={"commons_title": "File:Present.jpg"},
+    ))
+    present = tmp_path / "images" / "present.jpg"
+    present.parent.mkdir(parents=True)
+    present.write_bytes(b"already here")
+    seen = []
+
+    def fake_fetch_info(title, width):
+        seen.append(title)
+        return _info(revid=777, revision_timestamp="2026-03-01T00:00:00Z")
+
+    def fake_download(url: str, dest: Path) -> str:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"restored bytes")
+        return "cafebabe"
+
+    monkeypatch.setattr(module, "fetch_info", fake_fetch_info)
+    monkeypatch.setattr(module, "download", fake_download)
+    restored, failed = module.restore_missing_files(
+        manifest, category="face", width=900, root=tmp_path
+    )
+    assert (restored, failed) == (1, 0)
+    assert seen == ["File:Old portrait.jpg"]
+    assert (tmp_path / "images" / "old.jpg").read_bytes() == b"restored bytes"
+    assert manifest.get("portrait_old").extra["sha256"] == "cafebabe"
+    assert manifest.get("portrait_old").extra["commons_revid"] == 777
+
+
+def test_restore_missing_files_records_failures(tmp_path, monkeypatch):
+    from asciigpt.sources import SourceItem
+
+    module = _load_script()
+    manifest = SourceManifest(tmp_path / "manifest.jsonl", tmp_path)
+    manifest.upsert(SourceItem(
+        id="portrait_gone", path="images/gone.jpg", category="face", kind="image",
+        license="public_domain", extra={"commons_title": "File:Gone.jpg"},
+    ))
+
+    def failing_fetch_info(title, width):
+        raise LookupError("no imageinfo")
+
+    monkeypatch.setattr(module, "fetch_info", failing_fetch_info)
+    restored, failed = module.restore_missing_files(
+        manifest, category="face", width=900, root=tmp_path
+    )
+    assert (restored, failed) == (0, 1)
+
+
 def test_map_license_keeps_creative_commons_version():
     from asciigpt.sources import LICENSES
 

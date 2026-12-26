@@ -233,6 +233,51 @@ def process_candidate(
     return line
 
 
+def restore_missing_files(
+    manifest: SourceManifest,
+    *,
+    category: str,
+    width: int,
+    root: Path = ROOT,
+) -> tuple[int, int]:
+    """Download files for manifest rows whose image is missing from the checkout.
+
+    The tracked manifest records the exact Commons title and licence for every
+    accepted row. On a clean checkout, re-running the configs can miss rows
+    because live Commons search results or file titles change; restoring by the
+    recorded title keeps the manifest reproducible from the repo itself.
+    """
+    restored = failed = 0
+    for item in manifest.items(category):
+        if item.kind != "image":
+            continue
+        dest = item.resolved_path(root)
+        if dest.exists():
+            continue
+        title = (item.extra or {}).get("commons_title")
+        if not title:
+            continue
+        try:
+            info = fetch_info(title, width)
+            url = info.get("thumburl") or info.get("url")
+            if not url:
+                raise ValueError("imageinfo has no download URL")
+            digest = download(url, dest)
+        except Exception as exc:
+            print(f"RESTORE-FAIL {item.id}: {type(exc).__name__}: {exc}")
+            failed += 1
+            continue
+        extra = dict(item.extra or {})
+        extra["sha256"] = digest
+        if info.get("revid"):
+            extra["commons_revid"] = info.get("revid")
+            extra["commons_revision_timestamp"] = info.get("revision_timestamp")
+        item.extra = extra
+        restored += 1
+        print(f"RESTORED {item.id} <- {title}")
+    return restored, failed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", help="JSON list of sources (see configs/sources/)")
@@ -293,10 +338,18 @@ def main() -> int:
             else:
                 rejected += 1
 
+    restored = restore_failed = 0
     if not args.dry_run:
+        restored, restore_failed = restore_missing_files(
+            manifest, category=category, width=args.width
+        )
         manifest.save()
     problems = manifest.validate()
-    print(f"\nadded={added} skipped={skipped} rejected={rejected} manifest={len(manifest)} problems={len(problems)}")
+    print(
+        f"\nadded={added} skipped={skipped} rejected={rejected} "
+        f"restored={restored} restore_failed={restore_failed} "
+        f"manifest={len(manifest)} problems={len(problems)}"
+    )
     for problem in problems[:10]:
         print("  problem:", problem)
     return 0
