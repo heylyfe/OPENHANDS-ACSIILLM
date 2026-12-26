@@ -1,0 +1,39 @@
+{
+  "generated": "2026-12-26T00:20:00Z",
+  "reviewer": "agent (visual inspection of rendered panels)",
+  "scope": "accepted face examples, batch 1",
+  "decisions": {
+    "portrait_f54a259c0a": {
+      "decision": "accept",
+      "notes": "face reads as a portrait at 128 columns"
+    },
+    "portrait_e38ee0efb4": {
+      "decision": "reject",
+      "notes": "subject occupies a small part of the frame; the head is an unreadable silhouette at 128 columns"
+    },
+    "portrait_48ffa1ca0e": {
+      "decision": "accept",
+      "notes": "face reads as a portrait at 128 columns"
+    },
+    "portrait_f29973ed64": {
+      "decision": "accept",
+      "notes": "face reads as a portrait at 128 columns"
+    },
+    "portrait_40c649b0ef": {
+      "decision": "accept",
+      "notes": "face reads as a portrait at 128 columns"
+    },
+    "portrait_c1079ee40a": {
+      "decision": "accept",
+      "notes": "face reads as a portrait at 128 columns"
+    },
+    "portrait_99691026d0": {
+      "decision": "accept",
+      "notes": "face reads as a portrait at 128 columns"
+    },
+    "portrait_4d4ea0acea": {
+      "decision": "accept",
+      "notes": "face reads as a portrait at 128 columns"
+    }
+  }
+}

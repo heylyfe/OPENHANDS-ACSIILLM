@@ -1,0 +1,27 @@
+{
+  "category": "detailed_shading",
+  "id_prefix": "shading",
+  "out_dir": "data/sources/scenes/images",
+  "searches": [
+    {
+      "query": "mountain landscape valley photograph featured picture",
+      "pick": 2,
+      "notes": "shading reference"
+    },
+    {
+      "query": "cathedral interior arches photograph featured picture",
+      "pick": 2,
+      "notes": "shading reference"
+    },
+    {
+      "query": "still life fruit drapery painting chiaroscuro",
+      "pick": 2,
+      "notes": "shading reference"
+    },
+    {
+      "query": "portrait studio lighting black and white photograph",
+      "pick": 2,
+      "notes": "shading reference"
+    }
+  ]
+}

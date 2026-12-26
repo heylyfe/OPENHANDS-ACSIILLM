@@ -1,0 +1,78 @@
+{
+  "tool": "Grainrad (https://grainrad.com/), v1.0.2 (changelog 2025-01-24), bundle assets/index-D5s-AdpN.js fetched 2026-12-25",
+  "renderer_used": "webgl2 (SwiftShader software GL in headless Chrome 159; WebGPU unavailable in this environment)",
+  "common_settings": {
+    "effect": "ASCII",
+    "character.scale": 2,
+    "character.spacing": 0,
+    "color.colorMode": "mono",
+    "color.intensity": 1.0,
+    "image.brightness": 0,
+    "image.saturation": 0,
+    "image.hue": 0,
+    "image.blur": 0,
+    "advanced.invert": false,
+    "advanced.quantizeColors": 0,
+    "advanced.matchQuality": "fast (default; 2x2 samples per cell)",
+    "advanced.spatialWeight (Shape Matching)": 0,
+    "postProcessing": "all off (grain is ON by default in the UI; disabled here — verified it does not affect .txt export)"
+  },
+  "output_width_semantics": "the 'Output Width' slider (0-500) sets grid ROWS; cols = round(rows * sourceWidth/sourceHeight). 0 yields a degenerate 1x1 grid. Scale only changes preview pixel size, not the exported grid.",
+  "samples": {
+    "face-blocks-ow240.txt": {
+      "source": "samples/face-crop.jpg (500x560 crop of experiments/asciinet/samples/portrait.jpg)",
+      "character.set": "BLOCKS (ramp: space U+2591 U+2592 U+2593 U+2588)",
+      "character.outputWidth": 240,
+      "grid": "214 cols x 240 rows",
+      "image.contrast": 0, "image.sharpness": 0, "image.gamma": 1.0,
+      "advanced.brightnessMapping": 1.0, "advanced.edgeEnhance": 0,
+      "encoding": "UTF-8, Unicode block elements (NOT printable ASCII)"
+    },
+    "face-standard-ow240.txt": {
+      "source": "samples/face-crop.jpg",
+      "character.set": "STANDARD (ramp: ' .:-=+*#%@')",
+      "character.outputWidth": 240,
+      "grid": "214 cols x 240 rows",
+      "image.contrast": 0, "image.sharpness": 0, "image.gamma": 1.0,
+      "advanced.brightnessMapping": 1.0, "advanced.edgeEnhance": 0,
+      "encoding": "pure printable ASCII 0x20-0x7E + LF (verified byte-level)"
+    },
+    "face-standard.txt": {
+      "source": "samples/face-crop.jpg",
+      "character.set": "STANDARD",
+      "character.outputWidth": 160,
+      "grid": "143 cols x 160 rows",
+      "encoding": "pure printable ASCII + LF"
+    },
+    "portrait-standard.txt": {
+      "source": "experiments/asciinet/samples/portrait.jpg (1280x1599, public domain)",
+      "character.set": "STANDARD",
+      "character.outputWidth": 160,
+      "grid": "128 cols x 160 rows",
+      "encoding": "pure printable ASCII + LF"
+    },
+    "face-detailed.txt": {
+      "source": "samples/face-crop.jpg",
+      "character.set": "DETAILED (70-char classic ramp)",
+      "character.outputWidth": 160,
+      "grid": "143 cols x 160 rows",
+      "note": "counterexample: long ramp renders as visual noise on photos",
+      "encoding": "pure printable ASCII + LF"
+    },
+    "face-custom95.txt": {
+      "source": "samples/face-crop.jpg",
+      "character.set": "CUSTOM with reproduce/custom-ramp.txt (all 95 printable ASCII chars sorted by measured ink density in DejaVu Sans Mono)",
+      "character.outputWidth": 160,
+      "grid": "143 cols x 160 rows",
+      "note": "proves the full 95-char printable-ASCII vocabulary is accepted and exported verbatim (94 of 95 chars used); visually noisy like DETAILED",
+      "encoding": "pure printable ASCII + LF (0 non-ASCII bytes)"
+    }
+  },
+  "verification": {
+    "determinism": "two consecutive exports of identical settings are byte-identical (sha256 match)",
+    "post_processing_independence": "grain on vs off produces byte-identical .txt",
+    "color_independence": "color mode Original vs Mono produces byte-identical .txt (export carries characters only, no color/ANSI)",
+    "brightness_mapping": "Pearson correlation between source cell brightness and ramp index: 0.984 (face-standard 143x160), 0.987 (face-standard-ow240), 0.958 (face-blocks-ow240) — clean monotonic bright->dense mapping",
+    "offline": "after one online visit (service worker precache), page reload + image upload + .txt export all succeed with the network fully disabled"
+  }
+}

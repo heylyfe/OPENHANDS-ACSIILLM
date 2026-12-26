@@ -1,0 +1,37 @@
+{
+  "category": "general_object",
+  "id_prefix": "object",
+  "out_dir": "data/sources/objects/images",
+  "searches": [
+    {
+      "query": "coffee cup still life photograph",
+      "pick": 2,
+      "notes": "general object reference"
+    },
+    {
+      "query": "bicycle side view photograph",
+      "pick": 2,
+      "notes": "general object reference"
+    },
+    {
+      "query": "wooden chair studio photograph",
+      "pick": 2,
+      "notes": "general object reference"
+    },
+    {
+      "query": "vintage camera photograph",
+      "pick": 2,
+      "notes": "general object reference"
+    },
+    {
+      "query": "teapot ceramic photograph",
+      "pick": 2,
+      "notes": "general object reference"
+    },
+    {
+      "query": "acoustic guitar photograph",
+      "pick": 2,
+      "notes": "general object reference"
+    }
+  ]
+}

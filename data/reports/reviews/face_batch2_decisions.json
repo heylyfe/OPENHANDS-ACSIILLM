@@ -1,0 +1,23 @@
+{
+  "generated": "2026-12-26T00:45:00Z",
+  "reviewer": "agent (visual inspection)",
+  "scope": "faces batch 2, weak panels",
+  "decisions": {
+    "portrait_4242264b6e": {
+      "decision": "reject",
+      "notes": "kneeling figure and rifle dissolve into a bright mass; no facial structure at 128 columns"
+    },
+    "portrait_0a7a13795e": {
+      "decision": "reject",
+      "notes": "hair and face merge into horizontal bands; eyes and moustache do not resolve"
+    },
+    "portrait_1847238b35": {
+      "decision": "accept",
+      "notes": "faint but the face reads under the shawl"
+    },
+    "portrait_48ffa1ca0e": {
+      "decision": "accept",
+      "notes": "beard, hair and bow tie legible"
+    }
+  }
+}

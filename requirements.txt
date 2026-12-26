@@ -1,0 +1,18 @@
+# Core pipeline
+numpy>=1.26
+pillow>=10.0
+pyyaml>=6.0
+opencv-python-headless>=4.9
+scikit-image>=0.23
+tqdm>=4.66
+# AsciiNet inference and portrait fine-tuning (CPU wheels are enough)
+torch>=2.3
+torchvision>=0.18
+# Local VLM captions (optional; the pipeline falls back to curated/heuristic captions)
+transformers>=4.40
+sentencepiece>=0.2
+timm>=1.0
+# SVE line-art import
+pyarrow>=18
+# Development
+pytest>=8.0

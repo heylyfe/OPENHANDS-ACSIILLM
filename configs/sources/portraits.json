@@ -1,0 +1,169 @@
+{
+  "category": "face",
+  "id_prefix": "portrait",
+  "out_dir": "data/sources/portraits/images",
+  "files": [
+    {
+      "title": "President Barack Obama.jpg"
+    },
+    {
+      "title": "Donald Trump official portrait.jpg"
+    },
+    {
+      "title": "Joe Biden presidential portrait.jpg"
+    },
+    {
+      "title": "George-W-Bush.jpeg"
+    },
+    {
+      "title": "Bill Clinton.jpg"
+    },
+    {
+      "title": "Ronald Reagan 1981 presidential portrait.jpg"
+    },
+    {
+      "title": "Jimmy Carter.jpg"
+    },
+    {
+      "title": "Dwight D. Eisenhower, official photo portrait, color.jpg"
+    },
+    {
+      "title": "John F. Kennedy, White House color photo portrait.jpg"
+    },
+    {
+      "title": "Richard Nixon presidential portrait.jpg"
+    },
+    {
+      "title": "Gerald Ford.jpg"
+    },
+    {
+      "title": "Harry S. Truman.jpg"
+    },
+    {
+      "title": "Abraham Lincoln O-77 matte collodion print.jpg"
+    },
+    {
+      "title": "Albert Einstein 1921 by F Schmutzer - Restoration.jpg"
+    },
+    {
+      "title": "Marie Curie c. 1920s.jpg"
+    },
+    {
+      "title": "Ada Lovelace portrait.jpg"
+    },
+    {
+      "title": "Katherine Johnson 2016.jpg"
+    },
+    {
+      "title": "Neil Armstrong pose.jpg"
+    },
+    {
+      "title": "Sally Ride (1984).jpg"
+    },
+    {
+      "title": "Mae Jemison.jpg"
+    },
+    {
+      "title": "Frederick Douglass (circa 1879).jpg"
+    },
+    {
+      "title": "Sitting Bull by D.F. Barry, 1883.jpg"
+    },
+    {
+      "title": "Harriet Tubman circa 1885.jpg"
+    },
+    {
+      "title": "Booker T. Washington - portrait.jpg"
+    },
+    {
+      "title": "Nikola Tesla, 1890.jpg"
+    },
+    {
+      "title": "Guion Bluford.jpg"
+    },
+    {
+      "title": "Chief Joseph.jpg"
+    },
+    {
+      "title": "Walt Whitman - George Collins Cox.jpg"
+    },
+    {
+      "title": "Emily Dickinson daguerreotype (cropped).jpg"
+    },
+    {
+      "title": "Charles Darwin seated.jpg"
+    },
+    {
+      "title": "Ulysses S. Grant 1870-1880.jpg"
+    },
+    {
+      "title": "Winston Churchill 1874 - 1965 ZZZ5426P.jpg"
+    },
+    {
+      "title": "Frida Kahlo, by Guillermo Kahlo.jpg"
+    },
+    {
+      "title": "Marie Curie 1903.jpg"
+    },
+    {
+      "title": "Mark Twain, Brady-Handy photo portrait, Feb 7, 1871, cropped.jpg"
+    },
+    {
+      "title": "File:Amelia Earhart, 1928.jpg"
+    },
+    {
+      "title": "File:Sojourner Truth, 1870 (cropped, restored).jpg"
+    },
+    {
+      "title": "File:Goyathlay.jpeg"
+    },
+    {
+      "title": "File:Susan B. Anthony (1900).jpg"
+    },
+    {
+      "title": "File:Ernest Hemingway, Paris, 1927 Cropped.jpg"
+    }
+  ],
+  "searches": [
+    {
+      "query": "Dwight D. Eisenhower official portrait photograph",
+      "pick": 1,
+      "notes": "former US president portrait"
+    },
+    {
+      "query": "Albert Einstein portrait photograph 1921",
+      "pick": 1,
+      "notes": "physicist portrait"
+    },
+    {
+      "query": "Katherine Johnson NASA mathematician portrait",
+      "pick": 1,
+      "notes": "NASA portrait"
+    },
+    {
+      "query": "Sitting Bull Hunkpapa Lakota photograph",
+      "pick": 1,
+      "notes": "historical portrait"
+    },
+    {
+      "query": "Harriet Tubman photograph portrait",
+      "pick": 1,
+      "notes": "historical portrait"
+    },
+    {
+      "query": "Booker T. Washington photograph portrait",
+      "pick": 1,
+      "notes": "historical portrait"
+    },
+    {
+      "query": "Nikola Tesla photograph portrait",
+      "pick": 1,
+      "notes": "inventor portrait"
+    },
+    {
+      "query": "Harry S. Truman official portrait photograph",
+      "pick": 1,
+      "notes": "former US president portrait"
+    }
+  ]
+}

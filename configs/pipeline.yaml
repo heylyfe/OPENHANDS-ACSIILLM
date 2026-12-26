@@ -1,0 +1,180 @@
+# ASCII-GPT dataset pipeline.
+# Every category and every converter is configured independently.
+
+paths:
+  sources: data/sources
+  human_lineart: data/human_lineart
+  checkpoints: data/checkpoints
+  staging: data/staging
+  dataset: data/dataset
+  reports: data/reports
+  state: data/state
+
+categories:
+  # Faces are rendered by the released AsciiNet in a portrait profile. The
+  # portrait fine-tune is registered below but not adopted: on held-out portraits
+  # it bought tone and lost edge structure without a statistically established
+  # composite gain (docs/portrait-finetune.md). Switch `converter` to
+  # `asciinet_face_finetuned` only after a benchmark run clears the acceptance rule.
+  face:
+    converter: asciinet_face
+    caption_provider: auto
+    crop: face_aware
+    target_aspect: 0.8
+    cols: 128
+    cell_aspect: 2.0
+    rendering_mode: classic_ascii
+  general_object:
+    converter: asciinet_general
+    caption_provider: auto
+    crop: center
+    target_aspect: 1.0
+    cols: 128
+    cell_aspect: 2.0
+    rendering_mode: classic_ascii
+  detailed_shading:
+    converter: grainrad
+    caption_provider: auto
+    crop: none
+    cols: 120
+    cell_aspect: 2.0
+    rendering_mode: classic_ascii
+  line_art:
+    converter: lineart_human
+    caption_provider: sidecar
+    crop: none
+    rendering_mode: line_art
+
+converters:
+  # Released AsciiNet weights (SamuelReeder/asciinet @ 55c4588a), kept for comparison.
+  asciinet_general:
+    type: asciinet
+    repo: vendor/text-to-ascii-ai
+    checkpoint: null
+    cols: 128
+    background: light
+    invert: auto
+    focus: auto
+    grayscale: true
+    max_cols: 384
+
+  # Released weights, portrait profile (face-aware crops, 128 columns).
+  asciinet_face:
+    type: asciinet
+    repo: vendor/text-to-ascii-ai
+    checkpoint: null
+    cols: 128
+    background: light
+    invert: auto
+    focus: auto
+    grayscale: true
+    max_cols: 384
+
+  # Portrait fine-tune: separate checkpoint, original weights untouched.
+  asciinet_face_finetuned:
+    type: asciinet
+    repo: vendor/text-to-ascii-ai
+    checkpoint: data/checkpoints/asciinet_face_finetuned.pt
+    cols: 128
+    background: light
+    invert: auto
+    focus: auto
+    grayscale: true
+    max_cols: 384
+
+  # Grainrad is a rendering tool, not a model. The internal renderer reproduces
+  # its verified text export; point `renderer` at an external command or a folder
+  # of browser exports to use the real tool instead.
+  grainrad:
+    type: grainrad
+    renderer: internal
+    charset: STANDARD
+    cols: 120
+    compensate_cell_aspect: true
+    rendering_mode: classic_ascii
+
+  grainrad_blocks:
+    type: grainrad
+    renderer: internal
+    charset: BLOCKS
+    cols: 120
+    compensate_cell_aspect: true
+    rendering_mode: unicode_blocks
+
+  lineart_human:
+    type: lineart
+    strict_charset: true
+    rendering_mode: line_art
+
+captions:
+  provider: auto
+  min_words: 6
+  max_words: 90
+  allow_vlm: true
+  vlm:
+    model: Salesforce/blip-image-captioning-base
+    device: cpu
+    prompt: "a photograph of"
+    max_new_tokens: 40
+    cache_dir: .cache/hf
+
+quality:
+  min_score: 0.5
+  min_caption_words: 6
+  require_caption: true
+  require_license: true
+  allowed_licenses: [public_domain, cc0, cc_by_4_0, cc_by_sa_4_0, project_authored, user_owned, research_only]
+  max_width: 200
+  dim_tolerance: 2
+  near_duplicate_hamming: 6
+  min_ink_ratio: 0.02
+  max_ink_ratio: 0.95
+  max_blank_line_ratio: 0.5
+  min_rows: 4
+  min_tone_correlation: 0.35
+  # The composite score is not comparable across renderers. AsciiNet draws
+  # structure with sparse glyphs and scores ~0.3 on faces; Grainrad shades and
+  # scores ~0.8. Thresholds are calibrated from observed renders of the adopted
+  # converter per category (docs/dataset-pipeline.md, docs/portrait-finetune.md)
+  # and sit below that mean, so the gate catches broken output rather than a
+  # renderer's house style. Every score is still stored in `quality_score`, so a
+  # stricter filter can be applied when building a training mix.
+  category_thresholds:
+    face: {min_score: 0.18, min_tone_correlation: -0.10}
+    general_object: {min_score: 0.18, min_tone_correlation: -0.10}
+    detailed_shading: {min_score: 0.55, min_tone_correlation: 0.60}
+  composite_weights:
+    tone: 0.30
+    structure: 0.25
+    contrast: 0.15
+    coverage: 0.10
+    shading: 0.10
+    recognisability: 0.10
+
+dataset:
+  splits:
+    train: 0.8
+    val: 0.1
+    test: 0.1
+  seed: 1337
+  id_prefixes:
+    face: portrait
+    general_object: object
+    detailed_shading: shading
+    line_art: lineart
+
+benchmark:
+  base_converter: asciinet_general
+  finetuned_converter: asciinet_face_finetuned
+  min_delta: 0.02
+  min_win_rate: 0.6
+
+asciinet_finetune:
+  init_from: null          # null => released weights; never overwritten
+  teacher:
+    background: light
+    invert: auto
+    local_contrast: 0.6
+    edge_sensitivity: 0.88
+    fill: match
+    fade_background: true
