@@ -1,0 +1,113 @@
+{
+  "updated": "2026-12-26T00:45:00Z",
+  "decisions": {
+    "portrait_e38ee0efb4": {
+      "decision": "reject",
+      "notes": "subject fills little of the frame; head is an unreadable silhouette at 128 columns"
+    },
+    "portrait_1847b28f38": {
+      "decision": "reject",
+      "notes": "Sojourner Truth: shawl dominates, facial features do not resolve"
+    },
+    "portrait_0a7a137f95": {
+      "decision": "reject",
+      "notes": "Walt Whitman: hat brim and beard merge into one mass, eyes and nose lost"
+    },
+    "portrait_42a428e46a": {
+      "decision": "reject",
+      "notes": "Goyathlay: kneeling pose reads as noise, no facial structure"
+    },
+    "portrait_48ffa1ca0e": {
+      "decision": "accept",
+      "notes": "beard, hair and bow tie legible"
+    },
+    "portrait_590173de84": {
+      "decision": "accept",
+      "notes": "Tesla: face, moustache and collar read clearly"
+    },
+    "portrait_08f928afc0": {
+      "decision": "accept",
+      "notes": "Mark Twain: hair, moustache and bow tie legible"
+    },
+    "portrait_90625e0280": {
+      "decision": "accept",
+      "notes": "Kennedy: face and suit read clearly, background kept simple"
+    },
+    "portrait_c1079ee40a": {
+      "decision": "accept",
+      "notes": "Chief Joseph: headdress and face read as a portrait"
+    },
+    "portrait_4d4ea0acea": {
+      "decision": "accept",
+      "notes": "Ford: face, suit and flag background legible"
+    },
+    "portrait_c29be11a90": {
+      "decision": "accept",
+      "notes": "Obama: face and tie read clearly"
+    },
+    "portrait_3b12697c9c": {
+      "decision": "accept",
+      "notes": "Frida Kahlo: braids, earrings and shawl all present"
+    },
+    "portrait_75ff8550a7": {
+      "decision": "accept",
+      "notes": "Nixon: face and suit legible"
+    },
+    "portrait_2e8117ca26": {
+      "decision": "accept",
+      "notes": "Grant: beard, collar and watch chain read"
+    },
+    "portrait_f54a259c0a": {
+      "decision": "accept",
+      "notes": "Coffee advertisement: face and cup legible, weak but usable"
+    },
+    "portrait_a634e67b02": {
+      "decision": "accept",
+      "notes": "Earhart: helmet, face and collar read"
+    },
+    "portrait_5017225e48": {
+      "decision": "accept",
+      "notes": "Biden: face, tie and flag background legible"
+    },
+    "portrait_ae26d74e8e": {
+      "decision": "accept",
+      "notes": "Katherine Johnson: glasses and blouse read, desk implied"
+    },
+    "portrait_7b74ebbf10": {
+      "decision": "accept",
+      "notes": "Eisenhower: face and suit legible"
+    },
+    "portrait_99691026d0": {
+      "decision": "accept",
+      "notes": "Douglass: hair, beard and collar legible"
+    },
+    "portrait_3b1ae67f9d": {
+      "decision": "accept",
+      "notes": "Susan B. Anthony: face and dress read inside the frame"
+    },
+    "portrait_25973edc84": {
+      "decision": "accept",
+      "notes": "Einstein: hair and moustache read, face soft"
+    },
+    "portrait_6b5e4e3510": {
+      "decision": "accept",
+      "notes": "Sally Ride: face, hair and badge read"
+    },
+    "portrait_40c649b0ef": {
+      "decision": "accept",
+      "notes": "Darwin: profile, beard and seated posture read"
+    },
+    "portrait_4242264b6e": {
+      "decision": "reject",
+      "notes": "kneeling figure and rifle dissolve into a bright mass; no facial structure at 128 columns"
+    },
+    "portrait_0a7a13795e": {
+      "decision": "reject",
+      "notes": "hair and face merge into horizontal bands; eyes and moustache do not resolve"
+    },
+    "portrait_1847238b35": {
+      "decision": "accept",
+      "notes": "faint but the face reads under the shawl"
+    }
+  }
+}

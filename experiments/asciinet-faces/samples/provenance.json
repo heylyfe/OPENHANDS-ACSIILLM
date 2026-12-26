@@ -1,0 +1,60 @@
+{
+  "experiment": "004 - asciinet-faces",
+  "date": "2026-12-25",
+  "model": {
+    "repo": "SamuelReeder/asciinet",
+    "revision": "55c4588acef906144ab5982049c6adf7c22a54a8",
+    "step": 20000,
+    "params": 27869358,
+    "weights_sha256": "a02a2ce07b3aba49aedbc8265d59a6e2529868c5fb0a2f9e4d03bfbd16e4e830",
+    "license": "GPL-3.0",
+    "note": "Same weights as experiment 002. No retraining, no fine-tuning."
+  },
+  "code": {
+    "repo": "https://github.com/SamuelReeder/text-to-ascii-ai",
+    "commit": "5ab4da6fb83553ea2a7c6f1296a83d74ea172e90",
+    "license": "GPL-3.0"
+  },
+  "samples": [
+    {
+      "file": "portrait_front.jpg",
+      "role": "front-facing portrait, even lighting (primary test subject)",
+      "source": "Wikimedia Commons",
+      "commonsTitle": "File:President Barack Obama.jpg",
+      "description": "Official presidential portrait, Oval Office, Dec. 6 2012 (Pete Souza)",
+      "license": "Public domain (US federal government work)",
+      "url": "https://commons.wikimedia.org/wiki/File:President_Barack_Obama.jpg",
+      "pixels": "1280x1599",
+      "reused_from": "experiments/asciinet/samples/portrait.jpg"
+    },
+    {
+      "file": "portrait_sidelit.png",
+      "role": "three-quarter portrait, strong side lighting (validation subject)",
+      "source": "Wikimedia Commons",
+      "commonsTitle": "File:Marlene Dietrich in No Highway (1951) (Cropped).png",
+      "description": "Publicity photo from the 1951 film 'No Highway in the Sky'",
+      "license": "Public domain (published without copyright notice, US)",
+      "url": "https://commons.wikimedia.org/wiki/File:Marlene_Dietrich_in_No_Highway_(1951)_(Cropped).png",
+      "pixels": "600x750"
+    }
+  ],
+  "face_crops": {
+    "front_face.png": {
+      "source": "portrait_front.jpg",
+      "box_fractions": [0.22, 0.02, 0.78, 0.45],
+      "pixels": "717x688",
+      "note": "Face fills ~80% of frame width; includes full head, some neck/shoulders"
+    },
+    "sidelit_face.png": {
+      "source": "portrait_sidelit.png",
+      "box_fractions": [0.08, 0.02, 0.92, 0.82],
+      "pixels": "504x600",
+      "note": "Tight crop to head; includes hat, face, fur collar"
+    }
+  },
+  "reference_targets": {
+    "note": "Two reference artworks from a private screenshot (not copied into this repo). Described in words only.",
+    "target_a": "Front-facing male portrait built from standard keyboard characters ('smashingmagazine' watermark). Eyes, brows, nose, mouth, jaw legible; smooth density ramp; near-full ink coverage.",
+    "target_b": "Side profile with block characters and extended symbols ('promptbase' watermark). Photographic profile contour, smooth directional lighting, sub-cell detail. Aspirational; requires non-ASCII charset."
+  }
+}

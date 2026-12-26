@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.cache/
+# Third-party clone installed by scripts/setup_asciinet.sh
+vendor/
+# Generated data: keep manifests, captions and hand-authored artwork, ignore bulk files
+data/sources/**/images/
+data/sve_lineart/
+data/sve-train.parquet
+data/checkpoints/
+data/staging/
+data/state/*
+# Manual review verdicts are human annotations: small, hand-written, worth versioning.
+!data/state/review_decisions.json
+data/dataset/
+data/reports/*
+!data/reports/reviews/
+!data/reports/reviews/*.json

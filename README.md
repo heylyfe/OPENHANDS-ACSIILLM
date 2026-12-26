@@ -1,1 +1,53 @@
-# OPENHANDS-ACSIILLM
+# ASCII LLM
+
+Generate detailed, shaded ASCII art directly from text. Image converters are for preparing training examples only. At inference, the model draws characters.
+
+- **Fast** aims for a complete drawing in under one second. Our first candidate is a small masked transformer that fills a grid in parallel.
+- **Heavy** will explore planning individual objects, placing them together and revising the drawing with visual feedback.
+
+Both are proposals. We haven't trained or timed either model yet.
+
+## Dataset pipeline (v0.2)
+
+The 500M ASCII-GPT model is not being trained yet. This repository now builds the thing it needs first: a captioned ASCII artwork dataset produced by specialised converters, one per category.
+
+| Category | Generation source | Converter |
+|---|---|---|
+| Faces and portraits | Fine-tuned AsciiNet | `asciinet_face_finetuned` |
+| General objects | Original AsciiNet | `asciinet_general` |
+| Detailed shading | Grainrad | `grainrad` (internal reproduction, or the real tool) |
+| Line art | Existing human-created artwork | `lineart_human` |
+
+Every example stores `image → caption → ASCII artwork` plus full provenance (source file, licence, converter, checkpoint, rendering options, quality metrics). The released AsciiNet checkpoint stays untouched; the portrait fine-tune is a separate file.
+
+```sh
+pip install -r requirements.txt
+./scripts/setup_asciinet.sh                     # pinned AsciiNet code + verified weights
+python scripts/fetch_sources.py configs/sources/portraits.json
+python scripts/import_lineart.py data/human_lineart
+python -m asciigpt finetune --cols 128 --steps 200
+python -m asciigpt benchmark --cols 128         # released vs fine-tuned, held-out portraits
+python -m asciigpt generate                     # batch, resumable
+python -m asciigpt validate                     # quality control
+python -m asciigpt export                       # dataset.jsonl + splits + card
+python -m asciigpt review                       # manual inspection page
+```
+
+Start with [docs/dataset-pipeline.md](docs/dataset-pipeline.md). The portrait experiment is written up in [docs/portrait-finetune.md](docs/portrait-finetune.md); what changed relative to the previous code is in [docs/audit.md](docs/audit.md).
+
+## Experiment log
+
+| ID | Experiment | Status | Finding or next check |
+|---|---|---|---|
+| 001 | [ASCII line art audit](experiments/sve-audit/) | Complete | 12,122 originals fit 64×32. Padding leaves 92.6% of cells blank. |
+| 002 | AsciiNet defaults | Complete | CPU medians ranged from 60 to 336 ms per image. Full portraits lost facial detail at 64–128 columns. |
+| 003 | [Fast baseline](experiments/fast.md) | Proposed | Can it draw a recognizable subject from a fully masked grid? |
+| 004 | [AsciiNet portraits](experiments/asciinet-faces/) | Complete | Tight crops and light backgrounds at 256–384 columns improved both faces. Test more subjects before bulk conversion. |
+| 005 | [Grainrad portraits](experiments/grainrad/) | Complete | Unicode blocks preserved the most detail on one portrait. Standard was the best printable ASCII option. Correct cell proportions before training. |
+| 006 | [Mistral 7B ASCII adapter](https://huggingface.co/wendlerc/asciiart-mistral-7b-v2-qlora-64-16-padtok) | Planned | Test direct text-to-ASCII generation before training Fast. The author reports 10,000 training examples. Check the base model, licensing and link to [Pickapic ASCII](https://huggingface.co/datasets/wendlerc/pickapic-ascii-art-small). Compare portrait, object and scene quality and latency on the same prompts as Fast. |
+| 007 | [Captioned dataset pipeline](docs/dataset-pipeline.md) | Complete | Four specialised converters, curated captions, per-category QC and export. 30 captioned rows: 21 face, 3 object, 3 shading, 3 line art. Thresholds had to be split per category; one global cut-off rejected every AsciiNet portrait. |
+| 008 | [Portrait fine-tune](docs/portrait-finetune.md) | Complete (rejected) | Three strategies, 43 curated portraits, nine held out. Best run (v5) reached +0.0205 composite, 6/9 wins, but the CI crossed zero and edge F1 fell 0.045. The eye agrees with the CI: tone up, structure down. Release stays the face converter; bulk face generation stays gated. |
+
+## Adding a run
+
+Copy [the template](experiments/TEMPLATE.md) into a new experiment folder. Update the row above when you start and when you finish. Include the command, hardware, a few representative outputs and a failure case. Keep weights and datasets local. Link the source and record its revision so someone else can repeat the run.
