@@ -20,6 +20,11 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+DEFAULT_CHECKPOINTS = [
+    ("baseline", "data/checkpoints/asciigpt_tiny_001.pt"),
+    ("improved", "data/checkpoints/asciigpt_tiny_v2_001.pt"),
+]
+
 import torch  # noqa: E402
 
 from asciigpt.asciigpt_eval import aggregate_metrics, evaluate_model_on_rows  # noqa: E402
@@ -173,10 +178,7 @@ def run_evaluation(args) -> dict[str, Any]:
     overlap_set = set(overlap)
     unseen_ids = [item_id for item_id in held_ids if item_id not in overlap_set]
 
-    checkpoints = args.checkpoint or [
-        "baseline=data/checkpoints/asciigpt_tiny_001.pt",
-        "improved=data/checkpoints/asciigpt_tiny_v2_001.pt",
-    ]
+    checkpoints = args.checkpoint or DEFAULT_CHECKPOINTS
     summary: dict[str, Any] = {
         "created_at": now_iso(),
         "command": "python scripts/evaluate_asciigpt_heldout.py " + " ".join(sys.argv[1:]),

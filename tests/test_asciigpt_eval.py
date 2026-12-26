@@ -124,6 +124,7 @@ def test_eval_script_helpers_and_parser(tmp_path):
     args = parser.parse_args([])
     assert args.decode_mode == "sample" and args.temperature == 0.9 and args.top_k == 20
     assert args.checkpoint is None
+    assert [name for name, _ in module.DEFAULT_CHECKPOINTS] == ["baseline", "improved"]
     assert parser.parse_args(["--checkpoint", "a=/tmp/a.pt"]).checkpoint == [("a", "/tmp/a.pt")]
 
     sources = tmp_path / "portraits"
