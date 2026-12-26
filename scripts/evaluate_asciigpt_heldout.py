@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Evaluate ASCII-GPT checkpoints on the recorded 50-portrait held-out split.
+"""Evaluate ASCII-GPT checkpoints on recorded held-out splits.
 
-Targets are regenerated with the released asciinet_face converter and cached
-under ``data/reports/asciigpt/heldout-eval/`` (gitignored). Each checkpoint is
-scored with the same decode settings; raw reports and sample pairs stay out of
-git and the tracked experiment note records the score table.
+Default task ``portrait`` scores checkpoints on the recorded 50-portrait split
+(``data/state/held_out.json``). Targets are regenerated with the released
+asciinet_face converter and cached under ``data/reports/asciigpt/heldout-eval/``
+(gitignored). Task ``lineart`` scores text/style checkpoints on the recorded
+2,000-row line-art split (``data/state/held_out_lineart.json``). Each checkpoint
+is scored with the same decode settings; raw reports and sample pairs stay out
+of git and the tracked experiment note records the score table.
 
     python scripts/evaluate_asciigpt_heldout.py
+    python scripts/evaluate_asciigpt_heldout.py --task lineart
 """
 
 from __future__ import annotations
@@ -24,6 +28,9 @@ DEFAULT_CHECKPOINTS = [
     ("baseline", "data/checkpoints/asciigpt_tiny_001.pt"),
     ("improved", "data/checkpoints/asciigpt_tiny_v2_001.pt"),
 ]
+DEFAULT_LINEART_CHECKPOINTS = [
+    ("lineart_causal", "data/checkpoints/asciigpt_lineart_text_002.pt"),
+]
 
 import torch  # noqa: E402
 
@@ -31,7 +38,11 @@ from asciigpt.asciigpt_eval import aggregate_metrics, evaluate_model_on_rows  # 
 from asciigpt.asciigpt_model import AsciiGPT, AsciiGPTConfig  # noqa: E402
 from asciigpt.config import load_config  # noqa: E402
 from asciigpt.converters import get_converter  # noqa: E402
-from asciigpt.held_out import PORTRAIT_SPLIT_FILENAME, load_held_out_ids  # noqa: E402
+from asciigpt.held_out import (  # noqa: E402
+    LINEART_SPLIT_FILENAME,
+    PORTRAIT_SPLIT_FILENAME,
+    load_held_out_ids,
+)
 from asciigpt.imaging import crop_with_mode, load_image_rgb  # noqa: E402
 from asciigpt.sources import SourceManifest  # noqa: E402
 from asciigpt.utils import now_iso, sha256_file, write_json  # noqa: E402
@@ -163,12 +174,53 @@ def load_model_checkpoint(path: str | Path) -> tuple[AsciiGPT, dict[str, Any]]:
     return model, payload
 
 
+def load_lineart_rows(dataset_path: str | Path, held_ids: list[str]) -> list[dict[str, Any]]:
+    """Read held-out line-art rows from accepted JSONL in split-id order."""
+    path = Path(dataset_path)
+    if not path.is_absolute():
+        path = ROOT / path
+    wanted = {str(item_id) for item_id in held_ids}
+    found: dict[str, dict[str, Any]] = {}
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            row_id = str(row.get("id"))
+            provenance = row.get("provenance") or {}
+            source_id = str(provenance.get("source_item_id") or "")
+            match = row_id if row_id in wanted else (source_id if source_id in wanted else None)
+            if match is None or match in found:
+                continue
+            if str(row.get("category")) != "line_art":
+                continue
+            caption = str(row.get("caption") or "").strip()
+            target = str(row.get("ascii_output") or "")
+            if not caption or not target.strip():
+                continue
+            found[match] = {
+                "id": match,
+                "category": "line_art",
+                "caption": caption,
+                "style": str(row.get("style") or "line_art"),
+                "target_text": target,
+            }
+    missing = sorted(wanted - set(found))
+    if missing:
+        raise KeyError(
+            "held-out line-art ids missing from dataset: " + ", ".join(missing[:5])
+        )
+    return [found[item_id] for item_id in sorted(found)]
+
+
 def run_evaluation(args) -> dict[str, Any]:
+    if getattr(args, "task", "portrait") == "lineart":
+        return run_lineart_evaluation(args)
     config = load_config(args.config, repo_root=ROOT)
     held_ids = load_held_out_ids(config, PORTRAIT_SPLIT_FILENAME)
     if not held_ids:
         raise RuntimeError("recorded portrait held-out split is empty or missing")
-    out_dir = Path(args.out_dir)
+    out_dir = Path(args.out_dir or "data/reports/asciigpt/heldout-eval")
     if not out_dir.is_absolute():
         out_dir = ROOT / out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -182,6 +234,7 @@ def run_evaluation(args) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "created_at": now_iso(),
         "command": "python scripts/evaluate_asciigpt_heldout.py " + " ".join(sys.argv[1:]),
+        "task": "portrait",
         "split_file": str(config.path("paths.state") / PORTRAIT_SPLIT_FILENAME),
         "held_out_count": len(held_ids),
         "target_generator": {
@@ -194,6 +247,7 @@ def run_evaluation(args) -> dict[str, Any]:
             "mode": args.decode_mode,
             "temperature": args.temperature,
             "top_k": args.top_k,
+            "confidence_threshold": getattr(args, "confidence_threshold", None),
             "seed": args.seed,
         },
         "training_overlap": {
@@ -220,6 +274,7 @@ def run_evaluation(args) -> dict[str, Any]:
             decode_mode=args.decode_mode,
             temperature=args.temperature,
             top_k=args.top_k,
+            confidence_threshold=getattr(args, "confidence_threshold", None),
             seed=args.seed,
             include_text=True,
         )
@@ -295,11 +350,132 @@ def run_evaluation(args) -> dict[str, Any]:
     return summary
 
 
+def run_lineart_evaluation(args) -> dict[str, Any]:
+    config = load_config(args.config, repo_root=ROOT)
+    held_ids = load_held_out_ids(config, LINEART_SPLIT_FILENAME)
+    if not held_ids:
+        raise RuntimeError("recorded line-art held-out split is empty or missing")
+    out_dir = Path(args.out_dir or "data/reports/asciigpt/heldout-eval-lineart")
+    if not out_dir.is_absolute():
+        out_dir = ROOT / out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows = load_lineart_rows(args.training_dataset, held_ids)
+    checkpoints = args.checkpoint or DEFAULT_LINEART_CHECKPOINTS
+    summary: dict[str, Any] = {
+        "created_at": now_iso(),
+        "command": "python scripts/evaluate_asciigpt_heldout.py " + " ".join(sys.argv[1:]),
+        "task": "lineart",
+        "split_file": str(config.path("paths.state") / LINEART_SPLIT_FILENAME),
+        "held_out_count": len(rows),
+        "dataset": str(args.training_dataset),
+        "decode": {
+            "mode": args.decode_mode,
+            "temperature": args.temperature,
+            "top_k": args.top_k,
+            "confidence_threshold": getattr(args, "confidence_threshold", None),
+            "seed": args.seed,
+        },
+        "models": {},
+    }
+    for name, path in checkpoints:
+        checkpoint_path = Path(path)
+        if not checkpoint_path.is_absolute():
+            checkpoint_path = ROOT / checkpoint_path
+        model, payload = load_model_checkpoint(checkpoint_path)
+        if model.config.conditioning != "text_style":
+            raise ValueError(
+                f"line-art evaluation needs a text_style checkpoint: {checkpoint_path} "
+                f"is {model.config.conditioning!r}"
+            )
+        vocab = payload.get("vocab", {})
+        style_vocab = payload.get("style_vocab", {}) or {"line_art": 0}
+        result = evaluate_model_on_rows(
+            model,
+            vocab,
+            rows,
+            style_vocab=style_vocab,
+            batch_size=args.batch_size,
+            decode_mode=args.decode_mode,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            confidence_threshold=getattr(args, "confidence_threshold", None),
+            seed=args.seed,
+            include_text=True,
+        )
+        per_sample = result["per_sample"]
+        metrics = result["metrics"]
+        model_report = {
+            "checkpoint": str(checkpoint_path),
+            "checkpoint_sha256": sha256_file(checkpoint_path),
+            "config": payload.get("config", {}),
+            "parameter_count": model.parameter_count(),
+            "held_out_count": len(rows),
+            "metrics": metrics,
+            "per_sample": [
+                {key: value for key, value in sample.items() if not key.endswith("_text")}
+                for sample in per_sample
+            ],
+        }
+        (out_dir / f"{name}.json").write_text(
+            json.dumps(model_report, indent=2) + "\n", encoding="utf-8"
+        )
+        sample_dir = out_dir / f"{name}_samples"
+        sample_dir.mkdir(exist_ok=True)
+        for index, sample in enumerate(per_sample[: max(0, args.sample_outputs)]):
+            stem = f"sample_{index:02d}_{sample['id']}"
+            (sample_dir / f"{stem}_generated.txt").write_text(
+                str(sample.get("generated_text", "")) + "\n", encoding="utf-8"
+            )
+            (sample_dir / f"{stem}_target.txt").write_text(
+                str(sample.get("target_text", "")) + "\n", encoding="utf-8"
+            )
+        summary["models"][name] = {
+            "checkpoint": str(checkpoint_path),
+            "checkpoint_sha256": model_report["checkpoint_sha256"],
+            "parameter_count": model.parameter_count(),
+            "config": {
+                "conditioning": model.config.conditioning,
+                "decoder": model.config.decoder,
+                "caption_encoder": model.config.caption_encoder,
+                "use_pad_token": model.config.use_pad_token,
+                "grid_cols": model.config.grid_cols,
+                "grid_rows": model.config.grid_rows,
+                "d_model": model.config.d_model,
+                "n_layers": model.config.n_layers,
+            },
+            "metrics": metrics,
+            "report_path": str(out_dir / f"{name}.json"),
+            "samples_dir": str(sample_dir),
+        }
+    write_json(out_dir / "summary.json", summary)
+    print(f"held-out line-art rows: {len(rows)}")
+    print(f"{'model':<24} {'rows':>5} {'char_acc':>9} {'ink_acc':>8} {'ink_f1':>8} {'blank_acc':>10}")
+    for name, info in summary["models"].items():
+        metrics = info["metrics"]
+        print(
+            f"{name:<24} {len(rows):>5} {metrics.get('char_acc', 0):>9.4f} "
+            f"{metrics.get('ink_acc', 0):>8.4f} {metrics.get('ink_f1', 0):>8.4f} "
+            f"{metrics.get('blank_acc', 0):>10.4f}"
+        )
+    print(f"saved {out_dir / 'summary.json'}")
+    return summary
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default="configs/pipeline.yaml")
     parser.add_argument("--training-dataset", default="data/dataset/accepted.jsonl")
-    parser.add_argument("--out-dir", default="data/reports/asciigpt/heldout-eval")
+    parser.add_argument(
+        "--task",
+        choices=["portrait", "lineart"],
+        default="portrait",
+        help="held-out split to score: recorded 50 portraits or 2,000 line-art rows",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=None,
+        help="output directory (defaults: heldout-eval for portrait, heldout-eval-lineart for lineart)",
+    )
     parser.add_argument(
         "--checkpoint",
         action="append",
@@ -307,9 +483,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="name=path (repeatable); defaults to baseline and improved checkpoints",
     )
-    parser.add_argument("--decode-mode", choices=["sample", "argmax"], default="sample")
+    parser.add_argument("--decode-mode", choices=["sample", "argmax", "confidence"], default="sample")
     parser.add_argument("--temperature", type=float, default=0.9)
     parser.add_argument("--top-k", type=int, default=20)
+    parser.add_argument("--confidence-threshold", type=float, default=0.6)
     parser.add_argument("--seed", type=int, default=1337)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--sample-outputs", type=int, default=3)

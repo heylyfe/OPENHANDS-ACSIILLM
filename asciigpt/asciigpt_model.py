@@ -1,12 +1,22 @@
 """Small caption -> ASCII character grid baseline (ASCII-GPT).
 
 This is a deliberately small transformer decoder (default ~0.4M parameters)
-that predicts a fixed ASCII grid one character at a time. It has two
-conditioning modes selected by ``AsciiGPTConfig.conditioning``:
+that predicts a fixed ASCII grid. It has two conditioning modes selected by
+``AsciiGPTConfig.conditioning``:
 
 - ``image_caption`` (default): reads a resized source image and a caption.
 - ``text_style``: reads only a caption and a style tag (for example
   ``line_art``, ``portrait`` or ``object``); no source image is used.
+
+Two decoders are available via ``AsciiGPTConfig.decoder``:
+
+- ``masked_cell`` (default): non-autoregressive per-cell decoder. Every grid
+  cell (row, col) has its own query embedding and predicts its character in
+  parallel. Image cells cross-attend only to image patches that overlap their
+  own location (no global image pooling). Caption tokens (and a style token in
+  text/style mode) are also in the attention memory.
+- ``causal``: legacy autoregressive decoder kept so old checkpoints still load
+  and evaluate. It uses the old pooled ``ImageEncoder`` vector.
 
 It is a working training baseline for the dataset pipeline, not the proposed
 500M model.
@@ -78,6 +88,10 @@ class AsciiGPTConfig:
     caption_encoder: str = "legacy"  # legacy | attentive
     use_pad_token: bool = False
     preset: str = "tiny"
+    decoder: str = "masked_cell"  # masked_cell | causal (legacy)
+    patch_size: int = 3
+    patch_dim: int = 48
+    patch_window: int = 1
 
     @property
     def n_cells(self) -> int:
@@ -89,10 +103,15 @@ class AsciiGPTConfig:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "AsciiGPTConfig":
         known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in payload.items() if k in known})
+        values = {k: v for k, v in payload.items() if k in known}
+        # Old checkpoints predate the decoder field; they are causal models.
+        if "decoder" not in payload:
+            values["decoder"] = "causal"
+        return cls(**values)
 
 
 CONDITIONING_MODES = ("image_caption", "text_style")
+DECODERS = ("masked_cell", "causal")
 
 
 def config_for_preset(preset: str = "tiny", **overrides: Any) -> AsciiGPTConfig:
@@ -250,6 +269,11 @@ class CaptionEncoder(nn.Module):
         pooled = (embedded * mask).sum(dim=1) / counts
         return self.proj(pooled)
 
+    def forward_tokens(self, caption_ids: torch.Tensor) -> torch.Tensor:
+        """Per-token caption memory for the masked per-cell decoder."""
+        embedded = self.embedding(caption_ids)
+        return self.proj(embedded)
+
 
 class AttentiveCaptionEncoder(nn.Module):
     """BiGRU + attention pooling caption encoder with a boosted caption gain.
@@ -284,6 +308,22 @@ class AttentiveCaptionEncoder(nn.Module):
         weights = weights / weights.sum(dim=1, keepdim=True).clamp(min=1e-6)
         attended = (hidden * weights.unsqueeze(-1)).sum(dim=1)
         pooled = torch.cat([attended, mean], dim=-1)
+        return self.proj(pooled) * torch.nn.functional.softplus(self.gain)
+
+    def forward_tokens(self, caption_ids: torch.Tensor) -> torch.Tensor:
+        """Per-token GRU memory for the masked per-cell decoder.
+
+        Uses the existing projection and gain weights so legacy checkpoints
+        keep exactly the same parameter set.
+        """
+        mask = caption_ids != 0
+        embedded = self.embedding(caption_ids)
+        hidden, _ = self.gru(embedded)
+        mask_f = mask.unsqueeze(-1).to(hidden.dtype)
+        counts = mask_f.sum(dim=1, keepdim=True).clamp(min=1.0)
+        mean = (hidden * mask_f).sum(dim=1, keepdim=True) / counts
+        mean = mean.expand(-1, hidden.shape[1], -1)
+        pooled = torch.cat([hidden, mean], dim=-1)
         return self.proj(pooled) * torch.nn.functional.softplus(self.gain)
 
 
@@ -346,6 +386,105 @@ class CausalBlock(nn.Module):
         return x, new_cache
 
 
+class PatchEncoder(nn.Module):
+    """Split the image into non-overlapping patches and embed each patch.
+
+    There is no global pooling: the output is one token per patch, so the
+    per-cell decoder can attend to the patches that overlap its own location.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        patch_size: int,
+        patch_dim: int,
+        grid_rows: int,
+        grid_cols: int,
+        in_channels: int = 3,
+    ):
+        super().__init__()
+        if patch_size < 1:
+            raise ValueError("patch_size must be at least 1")
+        if patch_dim < 1:
+            raise ValueError("patch_dim must be at least 1")
+        self.patch_size = int(patch_size)
+        self.patch_rows = math.ceil(grid_rows / self.patch_size)
+        self.patch_cols = math.ceil(grid_cols / self.patch_size)
+        self.n_patches = self.patch_rows * self.patch_cols
+        self.embed = nn.Conv2d(
+            in_channels, patch_dim, kernel_size=self.patch_size, stride=self.patch_size
+        )
+        self.norm = nn.LayerNorm(patch_dim)
+        self.proj = nn.Sequential(nn.GELU(), nn.Linear(patch_dim, d_model))
+        self.pos_embedding = nn.Parameter(torch.zeros(1, self.n_patches, d_model))
+        nn.init.normal_(self.pos_embedding, std=0.02)
+
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        batch, _, height, width = images.shape
+        pad_h = (self.patch_size - height % self.patch_size) % self.patch_size
+        pad_w = (self.patch_size - width % self.patch_size) % self.patch_size
+        if pad_h or pad_w:
+            images = F.pad(images, (0, pad_w, 0, pad_h), mode="replicate")
+        tokens = self.embed(images).flatten(2).transpose(1, 2)
+        if tokens.shape[1] != self.n_patches:
+            raise ValueError(
+                f"image produced {tokens.shape[1]} patches; expected {self.n_patches} "
+                f"for image {height}x{width} and patch_size {self.patch_size}"
+            )
+        tokens = self.proj(self.norm(tokens))
+        return tokens + self.pos_embedding
+
+
+class MaskedCrossBlock(nn.Module):
+    """Per-cell cross-attention block with a boolean allowance mask."""
+
+    def __init__(self, d_model: int, n_heads: int, dim_feedforward: int, dropout: float = 0.0):
+        super().__init__()
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+        self.norm_q = nn.LayerNorm(d_model)
+        self.norm_kv = nn.LayerNorm(d_model)
+        self.q_proj = nn.Linear(d_model, d_model)
+        self.kv_proj = nn.Linear(d_model, 2 * d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.norm_mlp = nn.LayerNorm(d_model)
+        self.mlp = nn.Sequential(
+            nn.Linear(d_model, dim_feedforward),
+            nn.GELU(),
+            nn.Linear(dim_feedforward, d_model),
+        )
+        self.drop = nn.Dropout(dropout)
+
+    def forward(
+        self, queries: torch.Tensor, memory: torch.Tensor, allowed: torch.Tensor
+    ) -> torch.Tensor:
+        batch, n_cells, _ = queries.shape
+        n_memory = memory.shape[1]
+        q = self.q_proj(self.norm_q(queries)).view(
+            batch, n_cells, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+        kv = self.kv_proj(self.norm_kv(memory)).view(
+            batch, n_memory, 2, self.n_heads, self.head_dim
+        )
+        k, v = kv.unbind(dim=2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+        # Boolean SDPA mask: True means the memory token is visible to the cell.
+        mask = allowed[:, None, :, :]
+        attended = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=mask,
+            dropout_p=self.drop.p if self.training else 0.0,
+        )
+        attended = attended.transpose(1, 2).contiguous().view(batch, n_cells, self.d_model)
+        queries = queries + self.drop(self.out_proj(attended))
+        queries = queries + self.drop(self.mlp(self.norm_mlp(queries)))
+        return queries
+
+
 class AsciiGPT(nn.Module):
     def __init__(self, config: AsciiGPTConfig):
         super().__init__()
@@ -354,6 +493,10 @@ class AsciiGPT(nn.Module):
                 f"unknown conditioning mode {config.conditioning!r}; "
                 f"expected one of {sorted(CONDITIONING_MODES)}"
             )
+        if config.decoder not in DECODERS:
+            raise ValueError(
+                f"unknown decoder {config.decoder!r}; expected one of {sorted(DECODERS)}"
+            )
         self.config = config
         if config.d_model % config.n_heads != 0:
             raise ValueError("d_model must be divisible by n_heads")
@@ -361,12 +504,6 @@ class AsciiGPT(nn.Module):
             raise ValueError(
                 f"unknown caption_encoder {config.caption_encoder!r}; expected 'legacy' or 'attentive'"
             )
-        if config.conditioning == "image_caption":
-            self.image_encoder: ImageEncoder | None = ImageEncoder(config.d_model)
-            self.style_embedding: nn.Embedding | None = None
-        else:
-            self.image_encoder = None
-            self.style_embedding = nn.Embedding(max(1, int(config.style_vocab_size)), config.d_model)
         if config.caption_encoder == "attentive":
             self.caption_encoder: CaptionEncoder | AttentiveCaptionEncoder = AttentiveCaptionEncoder(
                 config.vocab_size, config.caption_dim, config.d_model, config.dropout
@@ -379,19 +516,87 @@ class AsciiGPT(nn.Module):
         self.output_size = output_size
         self.bos_id = output_size
         self.pad_id = PAD_ID if config.use_pad_token else None
-        self.token_embedding = nn.Embedding(output_size + 1, config.d_model)
-        self.pos_embedding = nn.Embedding(config.n_cells + 2, config.d_model)
-        self.blocks = nn.ModuleList(
+        self.norm = nn.LayerNorm(config.d_model)
+        self.head = nn.Linear(config.d_model, output_size)
+        self.image_encoder: ImageEncoder | None = None
+        self.patch_encoder: PatchEncoder | None = None
+        self.style_embedding: nn.Embedding | None = None
+        if config.decoder == "causal":
+            # Legacy autoregressive decoder kept for old checkpoints.
+            if config.conditioning == "image_caption":
+                self.image_encoder = ImageEncoder(config.d_model)
+                self.style_embedding = None
+            else:
+                self.style_embedding = nn.Embedding(
+                    max(1, int(config.style_vocab_size)), config.d_model
+                )
+            self.token_embedding = nn.Embedding(output_size + 1, config.d_model)
+            self.pos_embedding = nn.Embedding(config.n_cells + 2, config.d_model)
+            self.blocks = nn.ModuleList(
+                [
+                    CausalBlock(
+                        config.d_model, config.n_heads, config.dim_feedforward, config.dropout
+                    )
+                    for _ in range(config.n_layers)
+                ]
+            )
+            return
+        if config.conditioning == "image_caption":
+            self.patch_encoder = PatchEncoder(
+                config.d_model,
+                config.patch_size,
+                config.patch_dim,
+                config.grid_rows,
+                config.grid_cols,
+            )
+            self.style_embedding = None
+        else:
+            self.style_embedding = nn.Embedding(
+                max(1, int(config.style_vocab_size)), config.d_model
+            )
+        self.cell_query = nn.Parameter(torch.zeros(config.d_model))
+        nn.init.normal_(self.cell_query, std=0.02)
+        self.row_embedding = nn.Embedding(config.grid_rows, config.d_model)
+        self.col_embedding = nn.Embedding(config.grid_cols, config.d_model)
+        self.segment_embedding = nn.Embedding(3, config.d_model)
+        self.decoder_blocks = nn.ModuleList(
             [
-                CausalBlock(config.d_model, config.n_heads, config.dim_feedforward, config.dropout)
+                MaskedCrossBlock(
+                    config.d_model, config.n_heads, config.dim_feedforward, config.dropout
+                )
                 for _ in range(config.n_layers)
             ]
         )
-        self.norm = nn.LayerNorm(config.d_model)
-        self.head = nn.Linear(config.d_model, output_size)
+        if self.patch_encoder is not None:
+            local_mask = self._build_local_patch_mask()
+            self.register_buffer("local_patch_mask", local_mask, persistent=False)
 
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters())
+
+    def _build_local_patch_mask(self) -> torch.Tensor:
+        """Mask (n_cells, n_patches): each cell sees only its local patch window."""
+        assert self.patch_encoder is not None
+        cfg = self.config
+        patch_size = self.patch_encoder.patch_size
+        patch_rows = self.patch_encoder.patch_rows
+        patch_cols = self.patch_encoder.patch_cols
+        radius = max(0, int(cfg.patch_window))
+        mask = torch.zeros(cfg.n_cells, patch_rows * patch_cols, dtype=torch.bool)
+        for y in range(cfg.grid_rows):
+            patch_y = min(y // patch_size, patch_rows - 1)
+            for x in range(cfg.grid_cols):
+                patch_x = min(x // patch_size, patch_cols - 1)
+                cell = y * cfg.grid_cols + x
+                for dy in range(-radius, radius + 1):
+                    ny = patch_y + dy
+                    if not 0 <= ny < patch_rows:
+                        continue
+                    for dx in range(-radius, radius + 1):
+                        nx = patch_x + dx
+                        if 0 <= nx < patch_cols:
+                            mask[cell, ny * patch_cols + nx] = True
+        return mask
 
     def _causal_mask(self, length: int, device: torch.device) -> torch.Tensor:
         mask = torch.triu(torch.ones(length, length, dtype=torch.bool, device=device), diagonal=1)
@@ -426,6 +631,64 @@ class AsciiGPT(nn.Module):
             caption_vec.unsqueeze(1) + positions[1],
         )
 
+    def _masked_memory_and_mask(
+        self,
+        images: torch.Tensor | None,
+        caption_ids: torch.Tensor,
+        style_ids: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return memory tokens (B, M, D) and cell allowance mask (B, N, M)."""
+        batch = caption_ids.shape[0]
+        n_cells = self.config.n_cells
+        device = caption_ids.device
+        segments = self.segment_embedding.weight
+        caption_tokens = self.caption_encoder.forward_tokens(caption_ids) + segments[0]
+        pieces = [caption_tokens]
+        allowed = [
+            (caption_ids != 0)[:, None, :].expand(batch, n_cells, caption_ids.shape[1])
+        ]
+        if self.config.conditioning == "text_style":
+            if style_ids is None:
+                raise ValueError("text_style conditioning needs style_ids")
+            if self.style_embedding is None:
+                raise RuntimeError("text_style model has no style embedding")
+            style_vec = self.style_embedding(style_ids.to(device)) + segments[1]
+            pieces.append(style_vec.unsqueeze(1))
+            allowed.append(torch.ones(batch, n_cells, 1, dtype=torch.bool, device=device))
+        else:
+            if images is None:
+                raise ValueError("image_caption conditioning needs images")
+            if self.patch_encoder is None:
+                raise RuntimeError("image_caption model has no patch encoder")
+            patch_tokens = self.patch_encoder(images) + segments[2]
+            pieces.append(patch_tokens)
+            local = self.local_patch_mask.to(device).unsqueeze(0).expand(batch, -1, -1)
+            allowed.append(local)
+        return torch.cat(pieces, dim=1), torch.cat(allowed, dim=-1)
+
+    def _masked_queries(self, batch: int, device: torch.device) -> torch.Tensor:
+        cfg = self.config
+        rows = self.row_embedding(torch.arange(cfg.grid_rows, device=device))
+        cols = self.col_embedding(torch.arange(cfg.grid_cols, device=device))
+        queries = (
+            self.cell_query.view(1, 1, 1, -1)
+            + rows.view(1, cfg.grid_rows, 1, -1)
+            + cols.view(1, 1, cfg.grid_cols, -1)
+        ).reshape(1, cfg.n_cells, cfg.d_model)
+        return queries.expand(batch, -1, -1)
+
+    def _forward_masked(
+        self,
+        images: torch.Tensor | None,
+        caption_ids: torch.Tensor,
+        style_ids: torch.Tensor | None,
+    ) -> torch.Tensor:
+        memory, allowed = self._masked_memory_and_mask(images, caption_ids, style_ids)
+        queries = self._masked_queries(caption_ids.shape[0], caption_ids.device)
+        for block in self.decoder_blocks:
+            queries = block(queries, memory, allowed)
+        return self.head(self.norm(queries))
+
     def forward(
         self,
         images: torch.Tensor | None,
@@ -434,7 +697,14 @@ class AsciiGPT(nn.Module):
         *,
         style_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Teacher-forced logits: (B, n_cells, 95)."""
+        """Per-cell logits: (B, n_cells, output_size).
+
+        In ``masked_cell`` mode every cell is predicted in parallel from its own
+        query, so the logits do not depend on ``targets``. In legacy ``causal``
+        mode ``targets`` is the teacher-forced prefix.
+        """
+        if self.config.decoder == "masked_cell":
+            return self._forward_masked(images, caption_ids, style_ids)
         batch = caption_ids.shape[0]
         n_cells = self.config.n_cells
         device = caption_ids.device
@@ -463,7 +733,10 @@ class AsciiGPT(nn.Module):
         decode_mode: str | None = None,
         confidence_threshold: float | None = None,
     ) -> torch.Tensor:
-        """Decode with KV cache.
+        """Decode the character grid.
+
+        The ``masked_cell`` decoder predicts every cell in one parallel pass.
+        The legacy ``causal`` decoder uses a KV cache loop.
 
         ``decode_mode="sample"`` (default) uses temperature 0.9 and top-k 20
         when those arguments are not given, so decoding does not collapse to a
@@ -513,6 +786,34 @@ class AsciiGPT(nn.Module):
             sample_temperature = 0.0
             sample_top_k = 0
 
+        def sample_token(logits: torch.Tensor) -> torch.Tensor:
+            shape = logits.shape[:-1]
+            flat = logits.reshape(-1, logits.shape[-1])
+            scaled = flat / max(sample_temperature, 1e-5)
+            if sample_top_k > 0 and sample_top_k < scaled.shape[-1]:
+                values, indices = torch.topk(scaled, sample_top_k, dim=-1)
+                probs = torch.softmax(values, dim=-1)
+                picked = torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
+                chosen = indices.gather(-1, picked.unsqueeze(-1)).squeeze(-1)
+                return chosen.reshape(shape)
+            probs = torch.softmax(scaled, dim=-1)
+            chosen = torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
+            return chosen.reshape(shape)
+
+        def choose(logits: torch.Tensor) -> torch.Tensor:
+            if mode == "argmax":
+                return logits.argmax(dim=-1)
+            if mode == "confidence":
+                probs = torch.softmax(logits, dim=-1)
+                max_probs, argmax_ids = probs.max(dim=-1)
+                sampled = sample_token(logits)
+                return torch.where(max_probs >= threshold, argmax_ids, sampled)
+            return sample_token(logits)
+
+        if self.config.decoder == "masked_cell":
+            logits = self._forward_masked(images, caption_ids, style_ids)
+            return choose(logits)
+
         batch = caption_ids.shape[0]
         n_cells = self.config.n_cells
         device = caption_ids.device
@@ -528,27 +829,6 @@ class AsciiGPT(nn.Module):
             dim=1,
         )
         mask = self._causal_mask(3, device)
-
-        def sample_token(logits: torch.Tensor) -> torch.Tensor:
-            scaled = logits / max(sample_temperature, 1e-5)
-            if sample_top_k > 0 and sample_top_k < scaled.shape[-1]:
-                values, indices = torch.topk(scaled, sample_top_k, dim=-1)
-                probs = torch.softmax(values, dim=-1)
-                picked = torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
-                return indices.gather(-1, picked.unsqueeze(-1)).squeeze(-1)
-            probs = torch.softmax(scaled, dim=-1)
-            return torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
-
-        def choose(logits: torch.Tensor) -> torch.Tensor:
-            if mode == "argmax":
-                return logits.argmax(dim=-1)
-            if mode == "confidence":
-                probs = torch.softmax(logits, dim=-1)
-                max_probs, argmax_ids = probs.max(dim=-1)
-                sampled = sample_token(logits)
-                return torch.where(max_probs >= threshold, argmax_ids, sampled)
-            return sample_token(logits)
-
         x = prefix
         caches: list[tuple[torch.Tensor, torch.Tensor] | None] = []
         for block in self.blocks:

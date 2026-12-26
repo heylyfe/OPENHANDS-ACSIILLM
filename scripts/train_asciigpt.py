@@ -50,6 +50,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", default=str(ROOT / "data/checkpoints/asciigpt_tiny.pt"))
     parser.add_argument("--report-dir", default=str(ROOT / "data/reports/asciigpt/tiny"))
     parser.add_argument("--mode", choices=["image_caption", "text_style"], default="image_caption")
+    parser.add_argument(
+        "--decoder",
+        choices=["masked_cell", "causal"],
+        default="masked_cell",
+        help=(
+            "masked_cell = parallel per-cell queries with local patch cross-attention (default); "
+            "causal = legacy autoregressive decoder for old checkpoints"
+        ),
+    )
+    parser.add_argument(
+        "--patch-size",
+        type=int,
+        default=None,
+        help="image patch size in pixels for masked_cell (default 3)",
+    )
+    parser.add_argument(
+        "--patch-dim",
+        type=int,
+        default=None,
+        help="patch embedding width for masked_cell (default 48)",
+    )
+    parser.add_argument(
+        "--patch-window",
+        type=int,
+        default=None,
+        help="patch window radius each cell may attend to for masked_cell (default 1)",
+    )
     parser.add_argument("--categories", default="", help="comma-separated category filter (text_style mode)")
     parser.add_argument(
         "--split-file",
@@ -156,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
             "conditioning": args.mode,
             "caption_encoder": args.caption_encoder,
             "use_pad_token": args.use_pad_token,
+            "decoder": args.decoder,
+            "patch_size": args.patch_size,
+            "patch_dim": args.patch_dim,
+            "patch_window": args.patch_window,
         }
         config = config_for_preset(args.preset, **overrides)
         run_training(

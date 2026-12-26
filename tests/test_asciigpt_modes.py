@@ -73,7 +73,10 @@ def test_image_mode_still_requires_images_and_ignores_styles():
     torch.manual_seed(0)
     config = small_config(conditioning="image_caption")
     model = AsciiGPT(config)
-    assert model.image_encoder is not None
+    # Default decoder is the per-cell masked decoder with patch cross-attention.
+    assert config.decoder == "masked_cell"
+    assert model.image_encoder is None
+    assert model.patch_encoder is not None
     assert model.style_embedding is None
     assert "style_embedding.weight" not in model.state_dict()
     captions = torch.randint(1, 16, (2, config.caption_max_len))

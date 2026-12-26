@@ -77,6 +77,7 @@ def evaluate_model_on_rows(
     decode_mode: str = "sample",
     temperature: float | None = 0.9,
     top_k: int | None = 20,
+    confidence_threshold: float | None = None,
     seed: int = 1337,
     include_text: bool = False,
 ) -> dict[str, Any]:
@@ -127,6 +128,7 @@ def evaluate_model_on_rows(
                 top_k=top_k,
                 generator=generator,
                 decode_mode=decode_mode,
+                confidence_threshold=confidence_threshold,
             )
         else:
             assert styles is not None
@@ -138,6 +140,7 @@ def evaluate_model_on_rows(
                 top_k=top_k,
                 generator=generator,
                 decode_mode=decode_mode,
+                confidence_threshold=confidence_threshold,
             )
         for position, row in enumerate(batch_rows):
             generated_lines = decode_grid(generated[position], config.grid_rows, config.grid_cols)
@@ -160,6 +163,7 @@ def evaluate_model_on_rows(
         "decode_mode": decode_mode,
         "temperature": temperature,
         "top_k": top_k,
+        "confidence_threshold": confidence_threshold,
         "seed": seed,
     }
 

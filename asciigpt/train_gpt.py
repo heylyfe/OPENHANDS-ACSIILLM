@@ -614,6 +614,7 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         f"- Grid: {report['config']['grid_cols']}x{report['config']['grid_rows']} cells, "
         f"{report['config']['n_layers']} layers, d_model={report['config']['d_model']}",
         f"- Conditioning mode: `{report.get('mode', report['config'].get('conditioning', 'image_caption'))}`",
+        f"- Decoder: `{report.get('decoder', report['config'].get('decoder', 'causal'))}`",
         f"- Dataset rows used: {report['records_used']} ({report['train_count']} train / {report['val_count']} val)",
         f"- Categories: {report['category_counts']}",
         f"- Excluded rows: {report['excluded']}",
@@ -845,11 +846,18 @@ def run_training(
             "grid_cols", "grid_rows", "d_model", "n_layers", "n_heads",
             "dim_feedforward", "caption_dim", "caption_max_len",
             "caption_encoder", "use_pad_token", "style_vocab_size",
+            "decoder", "patch_size", "patch_dim", "patch_window",
         ):
-            if field in saved_config and getattr(config, field) != saved_config[field]:
+            if field == "decoder" and field not in saved_config:
+                saved_value = "causal"  # old snapshots predate the decoder field
+            elif field in saved_config:
+                saved_value = saved_config[field]
+            else:
+                continue
+            if getattr(config, field) != saved_value:
                 raise ValueError(
                     f"resume checkpoint config mismatch for {field}: "
-                    f"checkpoint={saved_config[field]!r}, current={getattr(config, field)!r}"
+                    f"checkpoint={saved_value!r}, current={getattr(config, field)!r}"
                 )
         if saved_config.get("conditioning", mode) != mode:
             raise ValueError(
@@ -962,6 +970,7 @@ def run_training(
         "hardware": _hardware_summary(),
         "dataset": str(dataset),
         "mode": mode,
+        "decoder": config.decoder,
         "categories_filter": categories,
         "split_source": split_source,
         "split_file": str(split_path) if split_path is not None else None,
