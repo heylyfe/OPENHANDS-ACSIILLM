@@ -34,7 +34,12 @@ DEFAULT_LINEART_CHECKPOINTS = [
 
 import torch  # noqa: E402
 
-from asciigpt.asciigpt_eval import aggregate_metrics, evaluate_model_on_rows  # noqa: E402
+from asciigpt.asciigpt_eval import (  # noqa: E402
+    BlankCollapseError,
+    aggregate_metrics,
+    check_blank_collapse,
+    evaluate_model_on_rows,
+)
 from asciigpt.asciigpt_model import AsciiGPT, AsciiGPTConfig  # noqa: E402
 from asciigpt.config import load_config  # noqa: E402
 from asciigpt.converters import get_converter  # noqa: E402
@@ -256,8 +261,14 @@ def run_evaluation(args) -> dict[str, Any]:
             "unseen_count": len(unseen_ids),
             "note": "accepted image rows in training_dataset that came from held-out portraits",
         },
+        "blank_check": {
+            "enabled": not getattr(args, "no_blank_check", False),
+            "max_blank_acc": getattr(args, "blank_check_acc", 0.70),
+            "min_ink_f1": getattr(args, "blank_check_min_ink_f1", 0.35),
+        },
         "models": {},
     }
+    blank_failures: list[str] = []
     for name, path in checkpoints:
         checkpoint_path = Path(path)
         if not checkpoint_path.is_absolute():
@@ -282,6 +293,26 @@ def run_evaluation(args) -> dict[str, Any]:
         metrics = result["metrics"]
         unseen_metrics = aggregate_metrics([s for s in per_sample if s["id"] not in overlap_set])
         overlap_metrics = aggregate_metrics([s for s in per_sample if s["id"] in overlap_set])
+        blank_check: dict[str, Any] = {"overall": None, "unseen": None}
+        if not getattr(args, "no_blank_check", False):
+            for label, check_metrics in (("overall", metrics), ("unseen", unseen_metrics)):
+                if not check_metrics:
+                    continue
+                try:
+                    blank_check[label] = check_blank_collapse(
+                        check_metrics,
+                        max_blank_acc=getattr(args, "blank_check_acc", 0.70),
+                        min_ink_f1=getattr(args, "blank_check_min_ink_f1", 0.35),
+                        context=f"{name} {label}",
+                    )
+                except BlankCollapseError as exc:
+                    blank_failures.append(str(exc))
+                    blank_check[label] = {
+                        "blank_collapse": True,
+                        "blank_acc": float(check_metrics.get("blank_acc", 0.0)),
+                        "ink_f1": float(check_metrics.get("ink_f1", 0.0)),
+                        "error": str(exc),
+                    }
         model_report = {
             "checkpoint": str(checkpoint_path),
             "checkpoint_sha256": sha256_file(checkpoint_path),
@@ -291,6 +322,7 @@ def run_evaluation(args) -> dict[str, Any]:
             "metrics": metrics,
             "metrics_unseen": unseen_metrics,
             "metrics_overlap": overlap_metrics,
+            "blank_check": blank_check,
             "per_sample": [
                 {key: value for key, value in sample.items() if not key.endswith("_text")}
                 for sample in per_sample
@@ -325,9 +357,12 @@ def run_evaluation(args) -> dict[str, Any]:
             "metrics": metrics,
             "metrics_unseen": unseen_metrics,
             "metrics_overlap": overlap_metrics,
+            "blank_check": blank_check,
             "report_path": str(out_dir / f"{name}.json"),
             "samples_dir": str(sample_dir),
         }
+    if blank_failures:
+        summary["blank_collapse_failures"] = blank_failures
     write_json(out_dir / "summary.json", summary)
     print(
         f"held-out portraits: {len(held_ids)} "
@@ -347,6 +382,8 @@ def run_evaluation(args) -> dict[str, Any]:
                 f"{metrics.get('blank_acc', 0):>10.4f}"
             )
     print(f"saved {out_dir / 'summary.json'}")
+    if blank_failures:
+        raise BlankCollapseError("blank collapse check failed: " + "; ".join(blank_failures))
     return summary
 
 
@@ -375,8 +412,14 @@ def run_lineart_evaluation(args) -> dict[str, Any]:
             "confidence_threshold": getattr(args, "confidence_threshold", None),
             "seed": args.seed,
         },
+        "blank_check": {
+            "enabled": not getattr(args, "no_blank_check", False),
+            "max_blank_acc": getattr(args, "blank_check_acc", 0.70),
+            "min_ink_f1": getattr(args, "blank_check_min_ink_f1", 0.35),
+        },
         "models": {},
     }
+    blank_failures: list[str] = []
     for name, path in checkpoints:
         checkpoint_path = Path(path)
         if not checkpoint_path.is_absolute():
@@ -404,6 +447,23 @@ def run_lineart_evaluation(args) -> dict[str, Any]:
         )
         per_sample = result["per_sample"]
         metrics = result["metrics"]
+        blank_check: dict[str, Any] = {"overall": None}
+        if not getattr(args, "no_blank_check", False):
+            try:
+                blank_check["overall"] = check_blank_collapse(
+                    metrics,
+                    max_blank_acc=getattr(args, "blank_check_acc", 0.70),
+                    min_ink_f1=getattr(args, "blank_check_min_ink_f1", 0.35),
+                    context=f"{name} lineart",
+                )
+            except BlankCollapseError as exc:
+                blank_failures.append(str(exc))
+                blank_check["overall"] = {
+                    "blank_collapse": True,
+                    "blank_acc": float(metrics.get("blank_acc", 0.0)),
+                    "ink_f1": float(metrics.get("ink_f1", 0.0)),
+                    "error": str(exc),
+                }
         model_report = {
             "checkpoint": str(checkpoint_path),
             "checkpoint_sha256": sha256_file(checkpoint_path),
@@ -411,6 +471,7 @@ def run_lineart_evaluation(args) -> dict[str, Any]:
             "parameter_count": model.parameter_count(),
             "held_out_count": len(rows),
             "metrics": metrics,
+            "blank_check": blank_check,
             "per_sample": [
                 {key: value for key, value in sample.items() if not key.endswith("_text")}
                 for sample in per_sample
@@ -444,9 +505,12 @@ def run_lineart_evaluation(args) -> dict[str, Any]:
                 "n_layers": model.config.n_layers,
             },
             "metrics": metrics,
+            "blank_check": blank_check,
             "report_path": str(out_dir / f"{name}.json"),
             "samples_dir": str(sample_dir),
         }
+    if blank_failures:
+        summary["blank_collapse_failures"] = blank_failures
     write_json(out_dir / "summary.json", summary)
     print(f"held-out line-art rows: {len(rows)}")
     print(f"{'model':<24} {'rows':>5} {'char_acc':>9} {'ink_acc':>8} {'ink_f1':>8} {'blank_acc':>10}")
@@ -458,6 +522,8 @@ def run_lineart_evaluation(args) -> dict[str, Any]:
             f"{metrics.get('blank_acc', 0):>10.4f}"
         )
     print(f"saved {out_dir / 'summary.json'}")
+    if blank_failures:
+        raise BlankCollapseError("blank collapse check failed: " + "; ".join(blank_failures))
     return summary
 
 
@@ -491,6 +557,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--sample-outputs", type=int, default=3)
     parser.add_argument("--rebuild-targets", action="store_true")
+    parser.add_argument(
+        "--no-blank-check",
+        action="store_true",
+        help="disable the loud failure when blank accuracy is high and ink F1 is low",
+    )
+    parser.add_argument(
+        "--blank-check-acc",
+        type=float,
+        default=0.70,
+        help="blank accuracy threshold for the blank-collapse check (default 0.70)",
+    )
+    parser.add_argument(
+        "--blank-check-min-ink-f1",
+        type=float,
+        default=0.35,
+        help="minimum ink F1 below which the blank-collapse check fails (default 0.35)",
+    )
     return parser
 
 

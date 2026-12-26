@@ -78,6 +78,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="patch window radius each cell may attend to for masked_cell (default 1)",
     )
     parser.add_argument(
+        "--local-attention-radius",
+        type=int,
+        default=1,
+        help="radius of nearby-cell self-attention in the masked decoder (default 1; 0 disables)",
+    )
+    parser.add_argument(
+        "--structure-loss-weight",
+        type=float,
+        default=0.1,
+        help="weight of the silhouette edge/gradient loss on the ink mask (default 0.1; 0 disables)",
+    )
+    parser.add_argument(
+        "--blank-class-weight",
+        type=float,
+        default=0.5,
+        help="cross-entropy class weight for space/PAD blank classes (default 0.5; 1.0 disables)",
+    )
+    parser.add_argument(
+        "--blank-penalty-weight",
+        type=float,
+        default=0.05,
+        help="weight of the blank-probability penalty on ink target cells (default 0.05; 0 disables)",
+    )
+    parser.add_argument(
         "--image-preprocessing",
         choices=["matched", "legacy"],
         default="matched",
@@ -196,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
             "patch_size": args.patch_size,
             "patch_dim": args.patch_dim,
             "patch_window": args.patch_window,
+            "local_attention_radius": args.local_attention_radius,
             "image_preprocessing": args.image_preprocessing,
         }
         config = config_for_preset(args.preset, **overrides)
@@ -228,6 +253,9 @@ def main(argv: list[str] | None = None) -> int:
             split_file=args.split_file,
             held_out_file=args.held_out_file,
             drop_held_out=args.drop_held_out,
+            structure_loss_weight=args.structure_loss_weight,
+            blank_class_weight=args.blank_class_weight,
+            blank_penalty_weight=args.blank_penalty_weight,
         )
     except (FileExistsError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

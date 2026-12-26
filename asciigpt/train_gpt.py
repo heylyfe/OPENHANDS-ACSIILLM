@@ -124,6 +124,7 @@ def load_accepted_records(dataset_path: str | Path, repo_root: str | Path) -> tu
             crop_box: tuple[int, int, int, int] | None = None
             if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
                 crop_box = tuple(int(value) for value in raw_box)  # type: ignore[assignment]
+            explicit_style = str(row.get("style") or "")
             records.append(
                 SampleRecord(
                     id=str(row["id"]),
@@ -132,6 +133,7 @@ def load_accepted_records(dataset_path: str | Path, repo_root: str | Path) -> tu
                     source_image=str(image_path),
                     source_key=source_key,
                     ascii_output=str(row.get("ascii_output") or ""),
+                    style=explicit_style,
                     crop_box=crop_box,
                 )
             )
@@ -373,10 +375,111 @@ def batch_logits(model: AsciiGPT, data: EncodedData, batch: torch.Tensor) -> tor
     return model(data.images[batch], data.captions[batch], data.targets[batch], style_ids=style_ids)
 
 
-def _loss_and_accuracy(
+def _blank_probabilities(
+    logits: torch.Tensor, pad_id: int | None = None
+) -> torch.Tensor:
+    """Softmax probability of a blank cell (space plus optional PAD class)."""
+    probs = torch.softmax(logits, dim=-1)
+    blank = probs[..., 0]
+    if pad_id is not None and pad_id < probs.shape[-1]:
+        blank = blank + probs[..., pad_id]
+    return blank
+
+
+def structure_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    pad_id: int | None = None,
+    grid_rows: int | None = None,
+    grid_cols: int | None = None,
+) -> torch.Tensor:
+    """Light silhouette edge/gradient loss on the ink mask.
+
+    Compares horizontal and vertical gradients of the predicted expected ink
+    mask with those of the target ink mask. Ink is any non-space target cell
+    (PAD cells count as blank). A broken or empty silhouette gives mismatched
+    edges and is punished next to the character cross-entropy.
+    """
+    batch, n_cells, vocab = logits.shape
+    if grid_rows is None or grid_cols is None:
+        grid_rows, grid_cols = 1, n_cells
+    if grid_rows * grid_cols != n_cells:
+        raise ValueError(
+            f"grid {grid_rows}x{grid_cols} does not match {n_cells} predicted cells"
+        )
+    pred_ink = (1.0 - _blank_probabilities(logits, pad_id)).view(batch, grid_rows, grid_cols)
+    if pad_id is not None and pad_id < vocab:
+        target_ink = ((targets != 0) & (targets != pad_id)).float()
+    else:
+        target_ink = (targets != 0).float()
+    target_ink = target_ink.view(batch, grid_rows, grid_cols)
+    loss_terms: list[torch.Tensor] = []
+    if grid_cols > 1:
+        loss_terms.append(
+            (pred_ink[:, :, 1:] - pred_ink[:, :, :-1])
+            .sub(target_ink[:, :, 1:] - target_ink[:, :, :-1])
+            .abs()
+            .mean()
+        )
+    if grid_rows > 1:
+        loss_terms.append(
+            (pred_ink[:, 1:, :] - pred_ink[:, :-1, :])
+            .sub(target_ink[:, 1:, :] - target_ink[:, :-1, :])
+            .abs()
+            .mean()
+        )
+    if not loss_terms:
+        return logits.sum() * 0.0
+    return sum(loss_terms) / len(loss_terms)
+
+
+def blank_penalty_loss(
     logits: torch.Tensor, targets: torch.Tensor, pad_id: int | None = None
+) -> torch.Tensor:
+    """Penalise predicted blank probability on cells whose target has ink."""
+    blank = _blank_probabilities(logits, pad_id)
+    ink_mask = targets != 0
+    if pad_id is not None:
+        ink_mask = ink_mask & (targets != pad_id)
+    if bool(ink_mask.any()):
+        return blank[ink_mask].mean()
+    return logits.sum() * 0.0
+
+
+def _loss_and_accuracy(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    pad_id: int | None = None,
+    *,
+    structure_weight: float = 0.0,
+    blank_class_weight: float = 1.0,
+    blank_penalty_weight: float = 0.0,
+    grid_rows: int | None = None,
+    grid_cols: int | None = None,
 ) -> tuple[torch.Tensor, float, float]:
-    loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1))
+    vocab = logits.shape[-1]
+    flat_logits = logits.reshape(-1, vocab)
+    flat_targets = targets.reshape(-1)
+    weights: torch.Tensor | None = None
+    if float(blank_class_weight) != 1.0:
+        weights = torch.ones(vocab, device=logits.device, dtype=logits.dtype)
+        weights[0] = float(blank_class_weight)
+        if pad_id is not None and pad_id < vocab:
+            weights[pad_id] = float(blank_class_weight)
+    loss = F.cross_entropy(flat_logits, flat_targets, weight=weights)
+    if float(structure_weight) > 0.0:
+        loss = loss + float(structure_weight) * structure_loss(
+            logits,
+            targets,
+            pad_id=pad_id,
+            grid_rows=grid_rows,
+            grid_cols=grid_cols,
+        )
+    if float(blank_penalty_weight) > 0.0:
+        loss = loss + float(blank_penalty_weight) * blank_penalty_loss(
+            logits, targets, pad_id=pad_id
+        )
     predictions = logits.argmax(dim=-1)
     correct = (predictions == targets)
     char_acc = float(correct.float().mean().item())
@@ -429,6 +532,9 @@ def train_epochs(
     best_state: dict[str, torch.Tensor] | None = None,
     snapshot_callback: Any = None,
     snapshot_extra: dict[str, Any] | None = None,
+    structure_loss_weight: float = 0.0,
+    blank_class_weight: float = 1.0,
+    blank_penalty_weight: float = 0.0,
     log: Any = print,
 ) -> dict[str, Any]:
     if lr_schedule not in ("constant", "cosine", "plateau"):
@@ -468,7 +574,16 @@ def train_epochs(
             batch = torch.tensor(batch_indices, dtype=torch.long)
             targets = data.targets[batch]
             logits = batch_logits(model, data, batch)
-            loss, char_acc, _ = _loss_and_accuracy(logits, targets, pad_id=model.pad_id)
+            loss, char_acc, _ = _loss_and_accuracy(
+                logits,
+                targets,
+                pad_id=model.pad_id,
+                structure_weight=structure_loss_weight,
+                blank_class_weight=blank_class_weight,
+                blank_penalty_weight=blank_penalty_weight,
+                grid_rows=model.config.grid_rows,
+                grid_cols=model.config.grid_cols,
+            )
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -492,7 +607,14 @@ def train_epochs(
                     batch = torch.tensor(val_idx[start_i : start_i + batch_size], dtype=torch.long)
                     logits = batch_logits(model, data, batch)
                     loss, char_acc, ink_acc = _loss_and_accuracy(
-                        logits, data.targets[batch], pad_id=model.pad_id
+                        logits,
+                        data.targets[batch],
+                        pad_id=model.pad_id,
+                        structure_weight=structure_loss_weight,
+                        blank_class_weight=blank_class_weight,
+                        blank_penalty_weight=blank_penalty_weight,
+                        grid_rows=model.config.grid_rows,
+                        grid_cols=model.config.grid_cols,
                     )
                     losses.append(float(loss.item()))
                     accs.append(char_acc)
@@ -676,6 +798,10 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         f"{report['config']['n_layers']} layers, d_model={report['config']['d_model']}",
         f"- Conditioning mode: `{report.get('mode', report['config'].get('conditioning', 'image_caption'))}`",
         f"- Decoder: `{report.get('decoder', report['config'].get('decoder', 'causal'))}`",
+        f"- Local self-attention radius: {report['config'].get('local_attention_radius', 0)}",
+        f"- Loss weights: structure={report.get('hyperparameters', {}).get('structure_loss_weight', 0.0)}, "
+        f"blank class={report.get('hyperparameters', {}).get('blank_class_weight', 1.0)}, "
+        f"blank penalty={report.get('hyperparameters', {}).get('blank_penalty_weight', 0.0)}",
         f"- Dataset rows used: {report['records_used']} ({report['train_count']} train / {report['val_count']} val)",
         f"- Categories: {report['category_counts']}",
         f"- Excluded rows: {report['excluded']}",
@@ -761,6 +887,9 @@ def run_training(
     split_file: str | Path | None = None,
     held_out_file: str | Path | None = None,
     drop_held_out: bool = False,
+    structure_loss_weight: float = 0.0,
+    blank_class_weight: float = 1.0,
+    blank_penalty_weight: float = 0.0,
     log: Any = print,
 ) -> dict[str, Any]:
     if mode not in ("image_caption", "text_style"):
@@ -905,7 +1034,7 @@ def run_training(
             "dim_feedforward", "caption_dim", "caption_max_len",
             "caption_encoder", "use_pad_token", "style_vocab_size",
             "decoder", "patch_size", "patch_dim", "patch_window",
-            "image_preprocessing",
+            "local_attention_radius", "image_preprocessing",
         ):
             if field in saved_config:
                 saved_value = saved_config[field]
@@ -913,6 +1042,8 @@ def run_training(
                 saved_value = "causal"  # old snapshots predate the decoder field
             elif field == "image_preprocessing":
                 saved_value = "legacy"  # old snapshots used raw RGB
+            elif field == "local_attention_radius":
+                saved_value = 0  # old snapshots had no local cell self-attention
             else:
                 continue
             if getattr(config, field) != saved_value:
@@ -976,6 +1107,9 @@ def run_training(
         best_val_loss=best_val_loss,
         best_state=best_state,
         snapshot_callback=snapshot_callback,
+        structure_loss_weight=structure_loss_weight,
+        blank_class_weight=blank_class_weight,
+        blank_penalty_weight=blank_penalty_weight,
         log=log,
     )
     selected_best_state = training.pop("best_state", None)
@@ -1067,6 +1201,9 @@ def run_training(
             "lr_schedule": lr_schedule,
             "min_lr_ratio": min_lr_ratio,
             "confidence_threshold": confidence_threshold,
+            "structure_loss_weight": float(structure_loss_weight),
+            "blank_class_weight": float(blank_class_weight),
+            "blank_penalty_weight": float(blank_penalty_weight),
             "snapshot_dir": str(snapshot_dir_path) if snapshot_dir_path is not None else None,
             "resume_from": resumed_from_str,
         },

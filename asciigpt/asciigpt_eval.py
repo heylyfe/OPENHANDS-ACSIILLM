@@ -55,6 +55,46 @@ def grid_metrics(generated_lines: list[str], target_lines: list[str]) -> dict[st
     }
 
 
+class BlankCollapseError(RuntimeError):
+    """Raised when predictions are mostly blank while ink F1 is low."""
+
+
+BLANK_COLLAPSE_DEFAULT_ACC = 0.70
+BLANK_COLLAPSE_DEFAULT_MIN_INK_F1 = 0.35
+
+
+def check_blank_collapse(
+    metrics: dict[str, Any],
+    *,
+    max_blank_acc: float = BLANK_COLLAPSE_DEFAULT_ACC,
+    min_ink_f1: float = BLANK_COLLAPSE_DEFAULT_MIN_INK_F1,
+    context: str = "",
+) -> dict[str, Any]:
+    """Fail loudly when blank accuracy is high and ink F1 is low.
+
+    Returns a small check record when healthy, raises ``BlankCollapseError``
+    with both scores otherwise. Thresholds are configurable from the held-out
+    evaluation script.
+    """
+    blank_acc = float(metrics.get("blank_acc", 0.0))
+    ink_f1 = float(metrics.get("ink_f1", 0.0))
+    collapsed = blank_acc >= float(max_blank_acc) and ink_f1 < float(min_ink_f1)
+    record = {
+        "blank_acc": blank_acc,
+        "ink_f1": ink_f1,
+        "max_blank_acc": float(max_blank_acc),
+        "min_ink_f1": float(min_ink_f1),
+        "blank_collapse": collapsed,
+    }
+    if collapsed:
+        where = f" ({context})" if context else ""
+        raise BlankCollapseError(
+            f"blank collapse detected{where}: blank_acc={blank_acc:.4f} >= {float(max_blank_acc):.2f} "
+            f"while ink_f1={ink_f1:.4f} < {float(min_ink_f1):.2f}; argmax is mostly empty"
+        )
+    return record
+
+
 def aggregate_metrics(per_sample: list[dict[str, float]]) -> dict[str, float]:
     """Mean of each metric across samples."""
     if not per_sample:

@@ -92,6 +92,7 @@ class AsciiGPTConfig:
     patch_size: int = 3
     patch_dim: int = 48
     patch_window: int = 1
+    local_attention_radius: int = 1  # nearby-cell self-attention radius (0 disables)
     image_preprocessing: str = "matched"  # matched | legacy (raw RGB, old checkpoints)
 
     @property
@@ -111,6 +112,10 @@ class AsciiGPTConfig:
             values["decoder"] = "causal"
         if "image_preprocessing" not in payload:
             values["image_preprocessing"] = "legacy"
+        # Masked checkpoints created before local cell self-attention have no
+        # local_attn weights; keep them loadable with the new field disabled.
+        if "local_attention_radius" not in payload:
+            values["local_attention_radius"] = 0
         return cls(**values)
 
 
@@ -439,10 +444,137 @@ class PatchEncoder(nn.Module):
         return tokens + self.pos_embedding
 
 
-class MaskedCrossBlock(nn.Module):
-    """Per-cell cross-attention block with a boolean allowance mask."""
+class LocalCellAttention(nn.Module):
+    """Self-attention between a cell and its nearby cells on the ASCII grid.
 
-    def __init__(self, d_model: int, n_heads: int, dim_feedforward: int, dropout: float = 0.0):
+    Every grid cell attends to the (2r+1)x(2r+1) window around its own
+    (row, col), including itself. Out-of-grid neighbours are masked out. This
+    lets the parallel per-cell decoder compare its character choice with its
+    neighbours instead of choosing each cell in isolation.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        radius: int,
+        grid_rows: int,
+        grid_cols: int,
+        dropout: float = 0.0,
+    ):
+        super().__init__()
+        if radius < 1:
+            raise ValueError("local attention radius must be at least 1")
+        if grid_rows < 1 or grid_cols < 1:
+            raise ValueError("local attention needs positive grid dimensions")
+        if d_model % n_heads != 0:
+            raise ValueError("d_model must be divisible by n_heads")
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+        self.radius = int(radius)
+        self.grid_rows = int(grid_rows)
+        self.grid_cols = int(grid_cols)
+        self.norm = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.drop = nn.Dropout(dropout)
+        offsets: list[tuple[int, int]] = []
+        offset_masks: list[list[list[bool]]] = []
+        indices: list[list[int]] = []
+        valid: list[list[bool]] = []
+        for dy in range(-self.radius, self.radius + 1):
+            for dx in range(-self.radius, self.radius + 1):
+                offsets.append((dy, dx))
+                offset_masks.append(
+                    [
+                        [
+                            0 <= y + dy < self.grid_rows and 0 <= x + dx < self.grid_cols
+                            for x in range(self.grid_cols)
+                        ]
+                        for y in range(self.grid_rows)
+                    ]
+                )
+        for y in range(self.grid_rows):
+            for x in range(self.grid_cols):
+                cell_indices: list[int] = []
+                cell_valid: list[bool] = []
+                for dy, dx in offsets:
+                    ny, nx = y + dy, x + dx
+                    if 0 <= ny < self.grid_rows and 0 <= nx < self.grid_cols:
+                        cell_indices.append(ny * self.grid_cols + nx)
+                        cell_valid.append(True)
+                    else:
+                        cell_indices.append(0)
+                        cell_valid.append(False)
+                indices.append(cell_indices)
+                valid.append(cell_valid)
+        self.offsets = offsets
+        self.register_buffer(
+            "neighbor_index", torch.tensor(indices, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "neighbor_mask", torch.tensor(valid, dtype=torch.bool), persistent=False
+        )
+        self.register_buffer(
+            "offset_mask",
+            torch.tensor(offset_masks, dtype=torch.bool),
+            persistent=False,
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        batch, n_cells, _ = x.shape
+        radius = self.radius
+        rows, cols = self.grid_rows, self.grid_cols
+        qkv = self.qkv(self.norm(x)).view(
+            batch, n_cells, 3, self.n_heads, self.head_dim
+        )
+        q, k, v = qkv.unbind(dim=2)  # (B, N, H, D_h)
+        # Spatial-last layout makes the shifted-window attention cheap on CPU
+        # (no N x K x H x D gather tensor).
+        qg = q.permute(0, 2, 1, 3).reshape(batch, self.n_heads, rows, cols, self.head_dim)
+        kg = k.permute(0, 2, 1, 3).reshape(batch, self.n_heads, rows, cols, self.head_dim)
+        vg = v.permute(0, 2, 1, 3).reshape(batch, self.n_heads, rows, cols, self.head_dim)
+        pad = (0, 0, radius, radius, radius, radius)
+        k_pad = F.pad(kg, pad)
+        v_pad = F.pad(vg, pad)
+        scores: list[torch.Tensor] = []
+        values: list[torch.Tensor] = []
+        for offset_index, (dy, dx) in enumerate(self.offsets):
+            y0, x0 = radius + dy, radius + dx
+            k_slice = k_pad[:, :, y0 : y0 + rows, x0 : x0 + cols, :]
+            v_slice = v_pad[:, :, y0 : y0 + rows, x0 : x0 + cols, :]
+            score = (qg * k_slice).sum(dim=-1) / math.sqrt(self.head_dim)
+            valid = self.offset_mask[offset_index].to(x.device)
+            score = score.masked_fill(~valid[None, None, :, :], -1e9)
+            scores.append(score)
+            values.append(v_slice)
+        attn = torch.softmax(torch.stack(scores, dim=-1), dim=-1)
+        attended = torch.zeros_like(qg)
+        for offset_index, v_slice in enumerate(values):
+            attended = attended + attn[..., offset_index].unsqueeze(-1) * v_slice
+        attended = attended.permute(0, 2, 3, 1, 4).reshape(batch, n_cells, self.d_model)
+        return x + self.drop(self.out_proj(attended))
+
+
+class MaskedCrossBlock(nn.Module):
+    """Per-cell cross-attention block with a boolean allowance mask.
+
+    When ``local_attention_radius`` is positive, each cell first updates its
+    query from nearby cells and then cross-attends to the image/caption memory.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        dim_feedforward: int,
+        dropout: float = 0.0,
+        *,
+        local_attention_radius: int = 0,
+        grid_rows: int = 0,
+        grid_cols: int = 0,
+    ):
         super().__init__()
         self.d_model = d_model
         self.n_heads = n_heads
@@ -459,12 +591,24 @@ class MaskedCrossBlock(nn.Module):
             nn.Linear(dim_feedforward, d_model),
         )
         self.drop = nn.Dropout(dropout)
+        self.local_attn: LocalCellAttention | None = None
+        if local_attention_radius and local_attention_radius > 0:
+            self.local_attn = LocalCellAttention(
+                d_model,
+                n_heads,
+                int(local_attention_radius),
+                int(grid_rows),
+                int(grid_cols),
+                dropout,
+            )
 
     def forward(
         self, queries: torch.Tensor, memory: torch.Tensor, allowed: torch.Tensor
     ) -> torch.Tensor:
         batch, n_cells, _ = queries.shape
         n_memory = memory.shape[1]
+        if self.local_attn is not None:
+            queries = self.local_attn(queries)
         q = self.q_proj(self.norm_q(queries)).view(
             batch, n_cells, self.n_heads, self.head_dim
         ).transpose(1, 2)
@@ -563,10 +707,18 @@ class AsciiGPT(nn.Module):
         self.row_embedding = nn.Embedding(config.grid_rows, config.d_model)
         self.col_embedding = nn.Embedding(config.grid_cols, config.d_model)
         self.segment_embedding = nn.Embedding(3, config.d_model)
+        if int(config.local_attention_radius) < 0:
+            raise ValueError("local_attention_radius must be non-negative")
         self.decoder_blocks = nn.ModuleList(
             [
                 MaskedCrossBlock(
-                    config.d_model, config.n_heads, config.dim_feedforward, config.dropout
+                    config.d_model,
+                    config.n_heads,
+                    config.dim_feedforward,
+                    config.dropout,
+                    local_attention_radius=int(config.local_attention_radius),
+                    grid_rows=config.grid_rows,
+                    grid_cols=config.grid_cols,
                 )
                 for _ in range(config.n_layers)
             ]
