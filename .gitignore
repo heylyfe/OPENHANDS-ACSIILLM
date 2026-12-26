@@ -14,6 +14,8 @@ data/state/*
 # Manual review verdicts are human annotations: small, hand-written, worth versioning.
 !data/state/review_decisions.json
 !data/state/held_out.json
+data/raw/
+data/sources/pickapic/
 data/dataset/
 data/reports/*
 !data/reports/reviews/

@@ -103,7 +103,16 @@ def generate(
 
         if chain and isinstance(chain[0], SidecarCaptions):
             chain[0].add_entries(
-                [{"id": item.id, "caption": item.caption} for item in manifest.items(category) if item.caption]
+                [
+                    {
+                        "id": item.id,
+                        "caption": item.caption,
+                        "caption_provider": item.caption_source or item.extra.get("caption_provider"),
+                    }
+                    for item in manifest.items(category)
+                    if item.caption
+                ],
+                overwrite=False,
             )
 
         items = manifest.items(category)

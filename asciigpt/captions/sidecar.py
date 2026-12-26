@@ -24,9 +24,11 @@ class SidecarCaptions(CaptionProvider):
                     self.entries[record["id"]] = record
         self.extra_dirs = [Path(p) for p in (extra_dirs or [])]
 
-    def add_entries(self, records: list[dict[str, Any]]) -> None:
+    def add_entries(self, records: list[dict[str, Any]], *, overwrite: bool = True) -> None:
         for record in records:
             if record.get("id") and record.get("caption"):
+                if not overwrite and record["id"] in self.entries:
+                    continue
                 self.entries[record["id"]] = record
 
     def _file_caption(self, item_path: Path) -> str | None:
