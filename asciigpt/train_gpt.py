@@ -604,6 +604,8 @@ def run_training(
     mode: str = "image_caption",
     categories: list[str] | None = None,
     split_file: str | Path | None = None,
+    held_out_file: str | Path | None = None,
+    drop_held_out: bool = False,
     log: Any = print,
 ) -> dict[str, Any]:
     if mode not in ("image_caption", "text_style"):
@@ -614,10 +616,38 @@ def run_training(
     out_path = Path(out_path)
     if out_path.exists() and not overwrite:
         raise FileExistsError(f"{out_path} exists; training never overwrites checkpoints (pass --overwrite)")
+    held_out_path: Path | None = None
+    held_out_dropped: list[str] = []
     if mode == "text_style":
         records, excluded = load_style_records(dataset, repo_root, categories=categories)
     else:
         records, excluded = load_accepted_records(dataset, repo_root)
+        if held_out_file:
+            held_out_path = Path(held_out_file)
+            if not held_out_path.is_absolute():
+                held_out_path = Path(repo_root) / held_out_path
+            if not held_out_path.exists():
+                raise FileNotFoundError(f"held-out file not found: {held_out_path}")
+            held_ids = set(load_recorded_split(held_out_path))
+            matched = [
+                record
+                for record in records
+                if record.id in held_ids or record.source_key in held_ids
+            ]
+            if matched and not drop_held_out:
+                names = ", ".join(sorted({record.source_key for record in matched})[:5])
+                raise ValueError(
+                    f"image_caption training rows include {len(matched)} held-out portrait rows ({names}); "
+                    "remove them from the dataset or pass --drop-held-out to exclude them"
+                )
+            if matched:
+                matched_ids = {record.id for record in matched}
+                held_out_dropped = sorted(record.id for record in matched)
+                records = [record for record in records if record.id not in matched_ids]
+                excluded["held_out_dropped"] = len(held_out_dropped)
+                excluded["held_out_dropped_ids"] = held_out_dropped
+            else:
+                excluded["held_out_dropped"] = 0
     if limit is not None:
         records = records[:limit]
     if len(records) < 2:
@@ -721,6 +751,9 @@ def run_training(
         "categories_filter": categories,
         "split_source": split_source,
         "split_file": str(split_path) if split_path is not None else None,
+        "held_out_file": str(held_out_path) if held_out_path is not None else None,
+        "held_out_dropped": len(held_out_dropped),
+        "held_out_dropped_ids": held_out_dropped,
         "style_vocab": data.style_vocab if mode == "text_style" else {},
         "style_counts": (
             {tag: data.style_tags.count(tag) for tag in sorted(set(data.style_tags))}

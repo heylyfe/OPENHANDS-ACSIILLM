@@ -56,6 +56,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="recorded held-out split JSON (text_style mode); overlap is refused",
     )
+    parser.add_argument(
+        "--held-out-file",
+        default=str(ROOT / "data/state/held_out.json"),
+        help="held-out portrait ids file; image mode refuses rows that match it",
+    )
+    parser.add_argument(
+        "--drop-held-out",
+        action="store_true",
+        help="remove rows matching --held-out-file instead of refusing them",
+    )
     parser.add_argument("--preset", choices=["tiny", "small"], default="tiny")
     parser.add_argument("--grid-cols", type=int, default=None)
     parser.add_argument("--grid-rows", type=int, default=None)
@@ -139,6 +149,8 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             categories=[part.strip() for part in args.categories.split(",") if part.strip()] or None,
             split_file=args.split_file,
+            held_out_file=args.held_out_file,
+            drop_held_out=args.drop_held_out,
         )
     except (FileExistsError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
