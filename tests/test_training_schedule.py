@@ -12,10 +12,33 @@ from asciigpt.asciigpt_model import (
     N_CHARS,
     AsciiGPT,
     AsciiGPTConfig,
+    CausalBlock,
     config_for_preset,
     encode_caption,
 )
 from asciigpt.train_gpt import EncodedData, run_training, train_epochs
+
+
+def test_fused_causal_attention_matches_kv_cache_streaming():
+    torch.manual_seed(0)
+    block = CausalBlock(16, 2, 32)
+    block.eval()
+    x = torch.randn(2, 6, 16)
+    mask = torch.triu(torch.ones(6, 6, dtype=torch.bool), diagonal=1)
+    full, _ = block(x, causal_mask=mask)
+    prefix = 3
+    prefix_mask = torch.triu(torch.ones(prefix, prefix, dtype=torch.bool), diagonal=1)
+    prefix_out, cache = block(x[:, :prefix], causal_mask=prefix_mask)
+    pieces = [prefix_out[:, -1:]]
+    for position in range(prefix, 6):
+        step_out, cache = block(x[:, position : position + 1], past_kv=cache, causal_mask=None)
+        pieces.append(step_out)
+    streamed = torch.cat(pieces, dim=1)
+    assert torch.allclose(streamed, full[:, prefix - 1 :], atol=1e-5)
+    changed = x.clone()
+    changed[:, -1] += 10.0
+    full_changed, _ = block(changed, causal_mask=mask)
+    assert torch.allclose(full[:, :-1], full_changed[:, :-1], atol=1e-5)
 
 
 def _synthetic_batch():

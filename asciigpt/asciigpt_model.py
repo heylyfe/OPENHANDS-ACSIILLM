@@ -323,11 +323,24 @@ class CausalBlock(nn.Module):
             k = torch.cat([past_kv[0], k], dim=2)
             v = torch.cat([past_kv[1], v], dim=2)
         new_cache = (k, v)
-        scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.head_dim)
-        if causal_mask is not None:
-            scores = scores.masked_fill(causal_mask[:seq, : k.shape[2]], float("-inf"))
-        attn = torch.softmax(scores, dim=-1)
-        out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(batch, seq, self.d_model)
+        if past_kv is None and causal_mask is not None and seq == k.shape[2] and seq > 1:
+            # Training/prefill path: fused causal attention is much faster and
+            # uses far less memory than materialising the seq x seq score matrix.
+            attended = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=None,
+                dropout_p=self.drop.p if self.training else 0.0,
+                is_causal=True,
+            )
+            out = attended.transpose(1, 2).contiguous().view(batch, seq, self.d_model)
+        else:
+            scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.head_dim)
+            if causal_mask is not None:
+                scores = scores.masked_fill(causal_mask[:seq, : k.shape[2]], float("-inf"))
+            attn = torch.softmax(scores, dim=-1)
+            out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(batch, seq, self.d_model)
         x = x + self.drop(self.attn_out(out))
         x = x + self.drop(self.mlp(self.norm2(x)))
         return x, new_cache
