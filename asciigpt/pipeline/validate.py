@@ -87,7 +87,12 @@ def validate_candidates(
         record["quality_score"] = result.score
         if result.passed:
             accepted.append(record)
-            validator.duplicates.add(example.id, example.ascii_output, candidate.get("polarity", "dark_on_light"))
+            validator.duplicates.add(
+                example.id,
+                example.ascii_output,
+                candidate.get("polarity", "dark_on_light"),
+                source_id=example.provenance.get("source_item_id"),
+            )
             per_category[example.category] += 1
             state.mark(f"{example.id}", "accepted", score=result.score)
         else:

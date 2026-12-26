@@ -1,0 +1,157 @@
+# Teacher converters: where they are weak and what a better teacher looks like
+
+The converters in this repository prepare image+caption -> ASCII training rows. They are
+teachers: their output is the target the model imitates. The portrait fine-tune work
+(v1-v11) established a **teacher cap** as a finding, not a problem to keep solving with
+new loss weighting. No new loss-weighting tricks are being added. This note records what
+each current teacher can and cannot express, and what a future teacher should improve.
+
+## 1. `asciinet_face` - released AsciiNet, portrait profile
+
+**What it is.** The released `SamuelReeder/asciinet@55c4588a` checkpoint with the
+face-aware crop and 128-column portrait profile. The fine-tuned student checkpoints
+(v9/v10 and the stopped v11) are not adopted; the released model stays the face converter.
+
+**Where it is weak.**
+
+- **Tone up, structure down.** Fine-tuning v9 gained composite +0.0402 (10/12 wins) but
+  edge F1 fell 0.0172 (0.6303 vs released 0.6475) and the 95% CI crossed zero. v10 was
+  worse (composite 0.3598, edge 0.619). Visual checks showed denser, noisier background
+  ink and less legible faces despite the composite rise.
+- **The teacher ceiling.** A sweep of teacher options on the 12 held-out portraits gave
+  edge F1 0.6270 (no-fade) to 0.6312 (best edge variant), below the released model's
+  0.6475. A student that imitates this teacher cannot beat the release on edge structure.
+- **Background clutter.** The teacher keeps much of the photo background in glyphs; the
+  no-fade teacher helps tone but does not fix edge structure. Dark or busy backgrounds
+  are especially weak.
+- **Metric proxy.** Face IoU uses the brightest ASCII region as a face proxy and fails on
+  dark portraits or bright clothing; it ranks some poor portraits above readable ones.
+- **Resolution limits.** 64-128 columns lose facial detail even for the released model.
+- **Small accepted pool.** Only 34 of 61 earlier face sources passed validation (110
+  sources are now curated, with 50 held out in `data/state/held_out.json`).
+
+**What a better teacher looks like.**
+
+- An explicit **structural / glyph-edge objective** or a different rendering family
+  (optimisation-based glyph placement, vector/line-aware rasterisation, or a hybrid
+  line+shading renderer) whose own edge F1 is above the release before any student is
+  trained.
+- Multi-scale or human-rated evaluation on the 50-portrait held-out split, not only the
+  composite proxy; a pairwise human panel is better than tuning thresholds.
+- Conditioning the trained model on the source image as well as the caption (the tiny
+  ASCII-GPT baseline now does this), rather than distilling only the teacher's faded
+  output.
+
+## 2. `asciinet_general` - original AsciiNet
+
+**What it is.** The released AsciiNet model used for general objects without the face
+crop/profile.
+
+**Where it is weak.**
+
+- **Poor tone on objects.** On the four audited object sources, tone correlation with
+  the photo ranged from -0.16 to 0.40 and two of four failed the quality gate. This is
+  why detailed shading moved to Grainrad and objects are the smallest category.
+- **Only 35 of 53 object sources pass validation**; smooth gradients, fine edges and
+  cluttered scenes are unreliable.
+- **Fixed width and whole-image framing.** It spends glyphs on background and cannot
+  allocate detail to the named subject.
+- **Caption dependence.** Quality is heavily influenced by caption wording because
+  captions are written after seeing the render; weak teacher output can still pass when
+  the caption is generous.
+
+**What a better teacher looks like.**
+
+- A shading-aware or hybrid renderer for objects (for example a calibrated Grainrad
+  backend or a glyph optimiser) with a silhouette/edge term so outlines survive.
+- Simple foreground/segmentation masks or saliency-guided crops so the subject gets the
+  character budget.
+- A content router: portraits -> face teacher, shaded scenes -> shading teacher,
+  line-like subjects -> structural/edge teacher, with validation per route.
+
+## 3. `grainrad` - internal reproduction
+
+**What it is.** A reproduction of Grainrad used for detailed shading. The real external
+tool can be plugged in via the `verify-grainrad` command and backend config.
+
+**Where it is weak.**
+
+- **Fitted, not exact.** It agrees with saved Grainrad exports on 92.8% of cells (96.6%
+  with unicode blocks). Agreement was measured on a small sample and may not hold across
+  image types.
+- **Tone over line.** It reproduces smooth luminance ramps well (all 74 shading rows
+  pass), but dense glyph texture can make edges noisy and sparse line structure less
+  clear.
+- **Palette/character limits.** It uses a density ramp rather than the full printable
+  ASCII range; unicode block modes are separate and not the classic ASCII target.
+- **Cell aspect calibration.** Cell proportions must be correct before training or the
+  same glyph grid represents a stretched image.
+
+**What a better teacher looks like.**
+
+- Run the real Grainrad backend where available and keep the reproduction only as a
+  fallback; re-check the sample agreement with `verify-grainrad`.
+- Combine tone calibration with an edge/contour objective for outlines and a human
+  panel for recognisability.
+- Add calibrated cell aspect and multi-resolution variants so the model sees both
+  shading and structure.
+
+## 4. `lineart_human` - imported human ASCII artwork
+
+**What it is.** A pass-through importer for existing human drawings: 3 project drawings,
+67 curated-caption SVE rows, and the new research-only bulk imports (12,122 SVE
+originals fit 64x32, 10,969 accepted; 6,858 Pickapic ASCII rows accepted). It is not a
+teacher model: there is no image->ASCII generation step.
+
+**Where it is weak as a teacher / data source.**
+
+- **No source images for SVE/Pickapic.** The 17,830 imported line_art accepted rows have
+  no local source photo; they cannot train the image-conditioned baseline directly and
+  their provenance images are URLs only for Pickapic.
+- **SVE padding and sparsity.** 64x32 fit leaves 92.6% of cells blank on average; many
+  drawings are tiny. SVE descriptions are terse (9-36 words) and often procedural; 339
+  rows failed as too short, 825 were near-duplicates, 4 were placeholders, 1 had too
+  little ink. Rating is mostly 3/5, quality varies.
+- **Pickapic licence and style.** The Hugging Face card declares no licence, so all rows
+  are `research_only`/non-redistributable. Its prompts are source prompts, not dense
+  visual descriptions (we filtered captions under 6 or over 90 words, unsafe captions,
+  placeholders and duplicates). The art is dense shaded ASCII at 92-138 columns, not
+  sparse line art, and source image URLs were not downloaded.
+- **Distribution mismatch.** Converter rows have 128x80 grids and image+caption pairs;
+  human line art has different widths/heights, charsets and no automatic tone/edge
+  metrics. Validation for line_art only checks structure/caption/duplicates.
+- **Metrics do not judge style.** Composite/face metrics do not apply to human ASCII
+  art; review is needed.
+
+**What a better teacher looks like.**
+
+- Pair human line art with its source image where a licence-safe image exists; otherwise
+  treat it as a text-only/style dataset for the generator, separate from image+caption
+  supervision.
+- Add multi-caption descriptions for SVE and human line art (visual style, subject,
+  composition) alongside source descriptions; allow multiple captions per source in the
+  pipeline (now supported).
+- Build or import a line-extraction/structural teacher (edge detection -> glyph
+  optimisation) that can render outlines from photos at the same grid as the other
+  categories, and use human art as a style reference/quality bar.
+- Keep research-only imports out of git and clearly labelled; do not add loss weighting
+  to compensate for weak teachers.
+
+## 5. Multi-caption use
+
+Several captions per source are supported (sidecar `captions` list or multiple JSONL
+records; first caption keeps the legacy example id, extra captions get `_c2`, `_c3`, ...
+ids and `caption_index`/`caption_count` provenance). Extra captions give a richer
+text-to-ASCII signal without changing the loss. The validator allows the same source to
+have multiple captions for the same artwork, while still rejecting duplicates across
+different sources.
+
+## 6. Practical order for future work
+
+1. Do not add more loss weighting against the current portrait teacher.
+2. Evaluate any new teacher on the recorded 50-portrait held-out split
+   (`data/state/held_out.json`) before training a student.
+3. Prefer teachers with higher structural headroom and inspect samples by eye; use the
+   tiny ASCII-GPT baseline as the cheap loop for image+caption experiments.
+4. Add multiple captions where they describe different useful aspects of a source, not
+   near-duplicate rephrasings.

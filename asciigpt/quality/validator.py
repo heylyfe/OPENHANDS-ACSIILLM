@@ -112,21 +112,33 @@ class DuplicateIndex:
     def __init__(self, max_hamming: int = 6, aspect_tolerance: float = 0.15):
         self.max_hamming = int(max_hamming)
         self.aspect_tolerance = float(aspect_tolerance)
-        self._exact: dict[str, str] = {}
-        self._hashes: list[tuple[str, str, float]] = []
+        self._exact: dict[str, tuple[str, str | None]] = {}
+        self._hashes: list[tuple[str, str, float, str | None]] = []
 
-    def add(self, example_id: str, text: str, polarity: str = "dark_on_light") -> None:
-        self._exact[sha256_text(text)] = example_id
-        self._hashes.append((example_id, ascii_signature(text, polarity), ink_aspect(text)))
+    def add(
+        self,
+        example_id: str,
+        text: str,
+        polarity: str = "dark_on_light",
+        *,
+        source_id: str | None = None,
+    ) -> None:
+        # The same source may carry several captions for the same artwork.
+        self._exact[sha256_text(text)] = (example_id, source_id)
+        self._hashes.append((example_id, ascii_signature(text, polarity), ink_aspect(text), source_id))
 
-    def find(self, text: str, polarity: str = "dark_on_light") -> tuple[str, int] | None:
+    def find(
+        self, text: str, polarity: str = "dark_on_light", *, source_id: str | None = None
+    ) -> tuple[str, int] | None:
         exact = self._exact.get(sha256_text(text))
-        if exact:
-            return exact, 0
+        if exact and not (source_id and exact[1] == source_id):
+            return exact[0], 0
         probe = ascii_signature(text, polarity)
         aspect = ink_aspect(text)
         best: tuple[str, int] | None = None
-        for example_id, digest, other_aspect in self._hashes:
+        for example_id, digest, other_aspect, other_source in self._hashes:
+            if source_id and other_source == source_id:
+                continue
             if abs(aspect - other_aspect) > self.aspect_tolerance * max(aspect, other_aspect):
                 continue
             distance = bin(int(probe, 16) ^ int(digest, 16)).count("1")
@@ -285,7 +297,8 @@ class Validator:
 
         duplicate_of = None
         if check_duplicates:
-            match = self.duplicates.find(example.ascii_output, polarity)
+            source_id = example.provenance.get("source_item_id")
+            match = self.duplicates.find(example.ascii_output, polarity, source_id=source_id)
             if match:
                 duplicate_of = match[0]
                 findings.append(Finding("duplicate", f"matches {match[0]} (hamming {match[1]})"))

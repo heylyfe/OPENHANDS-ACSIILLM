@@ -369,3 +369,26 @@ samples under `data/reports/asciigpt/001-tiny-baseline/`. Full details and the v
 outputs are in [experiments/asciigpt-baseline.md](../experiments/asciigpt-baseline.md).
 Greedy decoding collapsed on this tiny baseline; top-k samples and greedy files are both
 recorded, and the model is not usable for generation yet.
+
+## 13. Multiple captions per source image
+
+Captions often describe only one aspect of an image (subject vs lighting vs style). The
+caption sidecar now accepts a `captions` list on one record, caption objects with
+`text`/`caption` plus optional `caption_provider`/`attributes`/`needs_review`/`notes`, or
+several JSONL records for the same id; all distinct captions are kept in order.
+
+```json
+{"id": "object_gradient", "captions": ["First caption.", {"text": "Second caption.", "caption_provider": "alternate"}]}
+```
+
+`generate` makes one example per caption, reuses the same converter output per source,
+and keeps the first caption on the legacy example id with extra variants `_c2`, `_c3`, ...
+(`caption_index` and `caption_count` in provenance, plus `caption_index` on the staging
+candidate). State keys include the caption index and text hash for multi-caption
+sources, so adding a caption generates only the new variant while legacy single-caption
+state resumes unchanged. `validate` allows the same source item to have multiple
+captions with the same artwork, while still flagging duplicates across different
+sources. No loss weighting is changed.
+
+See [teachers.md](teachers.md) for where each converter teacher is weak and what a better
+teacher should look like.

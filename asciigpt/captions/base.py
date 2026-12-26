@@ -38,5 +38,10 @@ class CaptionProvider(ABC):
     def caption(self, context: CaptionContext) -> CaptionResult | None:
         """Return a caption, or None when this provider has nothing to say."""
 
+    def captions(self, context: CaptionContext) -> list[CaptionResult]:
+        """Return all captions this provider has for a source (default: one)."""
+        result = self.caption(context)
+        return [result] if result else []
+
     def available(self) -> bool:
         return True
