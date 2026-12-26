@@ -41,7 +41,27 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from asciigpt.asciigpt_model import config_for_preset  # noqa: E402
-from asciigpt.train_gpt import run_smoke, run_training  # noqa: E402
+from asciigpt.train_gpt import (  # noqa: E402
+    DENSITY_BUCKET_LABELS,
+    DENSITY_DEFAULT_BUCKET_WEIGHTS,
+    run_smoke,
+    run_training,
+)
+
+
+def parse_density_weights(value: str) -> tuple[float, ...]:
+    parts = [part.strip() for part in str(value).split(",") if part.strip()]
+    if len(parts) != len(DENSITY_BUCKET_LABELS):
+        raise argparse.ArgumentTypeError(
+            f"need {len(DENSITY_BUCKET_LABELS)} comma-separated weights (one per density bucket)"
+        )
+    try:
+        weights = tuple(float(part) for part in parts)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"bad density weight: {exc}") from exc
+    if any(weight < 0.0 for weight in weights) or sum(weights) <= 0.0:
+        raise argparse.ArgumentTypeError("density weights must be non-negative and sum above zero")
+    return weights
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -106,6 +126,59 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="subtract this margin from space/PAD logits during argmax decode (default 0; 0 disables)",
+    )
+    parser.add_argument(
+        "--ink-amount-weight",
+        type=float,
+        default=0.5,
+        help="weight of the ink-amount loss (expected ink cells vs target ink cells; default 0.5)",
+    )
+    parser.add_argument(
+        "--contour-loss-weight",
+        type=float,
+        default=0.3,
+        help="weight of the blurred-mask contour/silhouette loss (default 0.3)",
+    )
+    parser.add_argument(
+        "--contour-blur-kernel",
+        type=int,
+        default=5,
+        help="odd box-blur kernel size for the contour loss (default 5)",
+    )
+    parser.add_argument(
+        "--balanced-density-sampling",
+        action="store_true",
+        help="sample training rows evenly across ink-density buckets, weighted to sparse buckets",
+    )
+    parser.add_argument(
+        "--density-epoch-size",
+        type=int,
+        default=None,
+        help="draws per epoch for balanced density sampling (default: train row count)",
+    )
+    parser.add_argument(
+        "--density-bucket-weights",
+        type=parse_density_weights,
+        default=DENSITY_DEFAULT_BUCKET_WEIGHTS,
+        help="comma-separated weights for 0-10%,10-25%,25-50%,>50% density buckets",
+    )
+    parser.add_argument(
+        "--density-max-row-repeats",
+        type=int,
+        default=None,
+        help="cap on how many times one row may be drawn per balanced epoch (default: no cap)",
+    )
+    parser.add_argument(
+        "--early-stopping-patience",
+        type=int,
+        default=None,
+        help="stop when validation loss has not improved for this many epochs (default: off)",
+    )
+    parser.add_argument(
+        "--spatial-latent-blocks",
+        type=int,
+        default=0,
+        help="learned caption-conditioned spatial latent grid blocks in masked_cell (default 0)",
     )
     parser.add_argument(
         "--image-preprocessing",
@@ -227,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
             "patch_dim": args.patch_dim,
             "patch_window": args.patch_window,
             "local_attention_radius": args.local_attention_radius,
+            "spatial_latent_blocks": args.spatial_latent_blocks,
             "blank_logit_penalty": args.blank_logit_penalty,
             "image_preprocessing": args.image_preprocessing,
         }
@@ -263,6 +337,14 @@ def main(argv: list[str] | None = None) -> int:
             structure_loss_weight=args.structure_loss_weight,
             blank_class_weight=args.blank_class_weight,
             blank_penalty_weight=args.blank_penalty_weight,
+            ink_amount_weight=args.ink_amount_weight,
+            contour_loss_weight=args.contour_loss_weight,
+            contour_blur_kernel=args.contour_blur_kernel,
+            balanced_density_sampling=args.balanced_density_sampling,
+            density_epoch_size=args.density_epoch_size,
+            density_bucket_weights=args.density_bucket_weights,
+            density_max_row_repeats=args.density_max_row_repeats,
+            early_stopping_patience=args.early_stopping_patience,
         )
     except (FileExistsError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

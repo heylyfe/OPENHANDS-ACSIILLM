@@ -77,6 +77,7 @@ class EncodedData:
     style_tags: list[str] = field(default_factory=list)
     style_vocab: dict[str, int] = field(default_factory=dict)
     excluded: dict[str, Any] = field(default_factory=dict)
+    ink_density: torch.Tensor | None = None
 
 
 def record_style(record: SampleRecord) -> str:
@@ -89,6 +90,243 @@ def build_style_vocab(styles: list[str]) -> dict[str, int]:
     if not ordered:
         ordered = ["line_art"]
     return {style: index for index, style in enumerate(ordered)}
+
+
+DENSITY_BUCKET_EDGES = (0.0, 0.10, 0.25, 0.50, 1.0)
+DENSITY_BUCKET_LABELS = ("0-10%", "10-25%", "25-50%", ">50%")
+# Sparse buckets get more draws. The weights are renormalized over buckets that
+# contain at least one training row.
+DENSITY_DEFAULT_BUCKET_WEIGHTS = (0.30, 0.25, 0.25, 0.20)
+
+
+def density_bucket_index(density: float) -> int:
+    """Bucket index for ink density (fraction of non-space cells in a row)."""
+    value = float(density)
+    if value < 0.10:
+        return 0
+    if value < 0.25:
+        return 1
+    if value < 0.50:
+        return 2
+    return 3
+
+
+def density_bucket_rows(
+    densities: Any, indices: list[int] | None = None
+) -> dict[str, list[int]]:
+    pool = list(range(len(densities))) if indices is None else [int(index) for index in indices]
+    buckets: dict[str, list[int]] = {label: [] for label in DENSITY_BUCKET_LABELS}
+    for index in pool:
+        label = DENSITY_BUCKET_LABELS[density_bucket_index(float(densities[index]))]
+        buckets[label].append(index)
+    return buckets
+
+
+def density_bucket_counts(
+    densities: Any, indices: list[int] | None = None
+) -> dict[str, int]:
+    rows = density_bucket_rows(densities, indices)
+    return {label: len(rows[label]) for label in DENSITY_BUCKET_LABELS}
+
+
+def _normalize_density_weights(weights: Any, active_labels: list[str]) -> dict[str, float]:
+    if len(weights) != len(DENSITY_BUCKET_LABELS):
+        raise ValueError(
+            f"density bucket weights need {len(DENSITY_BUCKET_LABELS)} values, got {len(weights)}"
+        )
+    values = [float(weight) for weight in weights]
+    if any(value < 0.0 for value in values) or sum(values) <= 0.0:
+        raise ValueError("density bucket weights must be non-negative and sum above zero")
+    raw = {
+        label: values[DENSITY_BUCKET_LABELS.index(label)]
+        for label in active_labels
+    }
+    total = sum(raw.values())
+    if total <= 0.0:
+        raw = {label: 1.0 for label in active_labels}
+        total = float(len(active_labels))
+    return {label: value / total for label, value in raw.items()}
+
+
+def _apportion_counts(total: int, weights: dict[str, float]) -> dict[str, int]:
+    raw = {label: total * weight for label, weight in weights.items()}
+    counts = {label: int(math.floor(value)) for label, value in raw.items()}
+    remainder = total - sum(counts.values())
+    order = sorted(
+        raw,
+        key=lambda label: (-(raw[label] - counts[label]), DENSITY_BUCKET_LABELS.index(label)),
+    )
+    for label in order[:remainder]:
+        counts[label] += 1
+    return counts
+
+
+def plan_density_balanced_epoch(
+    train_idx: list[int],
+    densities: Any,
+    *,
+    epoch_size: int,
+    weights: Any = DENSITY_DEFAULT_BUCKET_WEIGHTS,
+    max_row_repeats: int | None = None,
+) -> dict[str, dict[str, int | None]]:
+    """Plan per-bucket draws for one epoch with sparse-weighted buckets.
+
+    Quotas are proportional to ``weights`` over the non-empty buckets. If a
+    bucket has so few rows that repeats would exceed ``max_row_repeats``, its
+    unspent quota goes to the other buckets, sparse first.
+    """
+    if int(epoch_size) < 1:
+        raise ValueError("density epoch size must be at least 1")
+    if max_row_repeats is not None and int(max_row_repeats) < 1:
+        raise ValueError("density max_row_repeats must be at least 1")
+    rows = density_bucket_rows(densities, train_idx)
+    active = [label for label in DENSITY_BUCKET_LABELS if rows[label]]
+    if not active:
+        raise ValueError("no training rows to sample")
+    normalized = _normalize_density_weights(weights, active)
+    quotas = _apportion_counts(int(epoch_size), normalized)
+    capacity = {
+        label: (len(rows[label]) * int(max_row_repeats) if max_row_repeats is not None else None)
+        for label in DENSITY_BUCKET_LABELS
+    }
+    draws = {label: 0 for label in DENSITY_BUCKET_LABELS}
+    remaining = int(epoch_size)
+    for label in DENSITY_BUCKET_LABELS:
+        if remaining <= 0:
+            break
+        take = min(int(quotas.get(label, 0)), remaining)
+        cap = capacity[label]
+        if cap is not None:
+            take = min(take, cap)
+        draws[label] = take
+        remaining -= take
+    if remaining > 0:
+        for label in DENSITY_BUCKET_LABELS:
+            if remaining <= 0:
+                break
+            cap = capacity[label]
+            spare = remaining if cap is None else cap - draws[label]
+            if spare <= 0:
+                continue
+            add = min(spare, remaining)
+            draws[label] += add
+            remaining -= add
+    if remaining > 0:
+        raise ValueError(
+            "density max_row_repeats is too small to fill the epoch across all buckets"
+        )
+    plan: dict[str, dict[str, int | None]] = {}
+    for label in DENSITY_BUCKET_LABELS:
+        plan[label] = {
+            "unique_rows": len(rows[label]),
+            "quota": int(quotas.get(label, 0)),
+            "capacity": capacity[label],
+            "draws": int(draws[label]),
+        }
+    return plan
+
+
+def sample_density_balanced_indices(
+    train_idx: list[int],
+    densities: Any,
+    *,
+    epoch_seed: int,
+    epoch_size: int,
+    weights: Any = DENSITY_DEFAULT_BUCKET_WEIGHTS,
+    max_row_repeats: int | None = None,
+) -> list[int]:
+    """Return one epoch of training row indices, sampled across density buckets."""
+    plan = plan_density_balanced_epoch(
+        train_idx,
+        densities,
+        epoch_size=epoch_size,
+        weights=weights,
+        max_row_repeats=max_row_repeats,
+    )
+    rows = density_bucket_rows(densities, train_idx)
+    generator = torch.Generator().manual_seed(int(epoch_seed))
+    picked: list[int] = []
+    for label in DENSITY_BUCKET_LABELS:
+        draws = int(plan[label]["draws"] or 0)
+        pool = rows[label]
+        if draws <= 0 or not pool:
+            continue
+        if max_row_repeats is not None:
+            expanded = pool * int(max_row_repeats)
+            perm = torch.randperm(len(expanded), generator=generator).tolist()
+            picked.extend(expanded[position] for position in perm[:draws])
+        else:
+            choices = torch.randint(0, len(pool), (draws,), generator=generator).tolist()
+            picked.extend(pool[position] for position in choices)
+    order = torch.randperm(len(picked), generator=generator).tolist()
+    return [picked[position] for position in order]
+
+
+def build_density_sampling_report(
+    ink_density: Any,
+    train_idx: list[int],
+    val_idx: list[int],
+    *,
+    balanced: bool,
+    epoch_size: int | None,
+    weights: Any,
+    max_row_repeats: int | None,
+) -> dict[str, Any] | None:
+    """Bucket counts before (natural) and after (balanced epoch draws)."""
+    if ink_density is None:
+        return None
+    if len(weights) != len(DENSITY_BUCKET_LABELS):
+        raise ValueError(
+            f"density bucket weights need {len(DENSITY_BUCKET_LABELS)} values, got {len(weights)}"
+        )
+    train_values = [float(ink_density[index]) for index in train_idx]
+    val_values = [float(ink_density[index]) for index in val_idx]
+    rows = density_bucket_rows(ink_density, train_idx)
+    train_counts = {label: len(rows[label]) for label in DENSITY_BUCKET_LABELS}
+    val_counts = density_bucket_counts(ink_density, val_idx)
+    active = [label for label in DENSITY_BUCKET_LABELS if rows[label]]
+    natural_epoch = len(train_idx)
+    draws = dict(train_counts)
+    normalized = None
+    plan = None
+    if balanced:
+        chosen_epoch = int(epoch_size) if epoch_size is not None else natural_epoch
+        plan = plan_density_balanced_epoch(
+            train_idx,
+            ink_density,
+            epoch_size=chosen_epoch,
+            weights=weights,
+            max_row_repeats=max_row_repeats,
+        )
+        normalized = _normalize_density_weights(weights, active)
+        draws = {label: int(plan[label]["draws"] or 0) for label in DENSITY_BUCKET_LABELS}
+    else:
+        chosen_epoch = natural_epoch
+    return {
+        "bucket_definition": "fraction of non-space, non-PAD target cells in the resampled grid",
+        "bucket_edges": list(DENSITY_BUCKET_EDGES),
+        "bucket_labels": list(DENSITY_BUCKET_LABELS),
+        "train_counts": train_counts,
+        "val_counts": val_counts,
+        "mean_density_train": round(float(np.mean(train_values)) if train_values else 0.0, 4),
+        "mean_density_val": round(float(np.mean(val_values)) if val_values else 0.0, 4),
+        "balanced_sampling": bool(balanced),
+        "epoch_size": chosen_epoch,
+        "bucket_weights": {
+            label: float(weights[index]) for index, label in enumerate(DENSITY_BUCKET_LABELS)
+        },
+        "normalized_bucket_weights": (
+            {label: round(value, 4) for label, value in normalized.items()} if normalized else None
+        ),
+        "max_row_repeats": max_row_repeats,
+        "unique_rows": {label: len(rows[label]) for label in DENSITY_BUCKET_LABELS},
+        "effective_epoch_counts": draws,
+        "effective_epoch_share": {
+            label: round(draws[label] / chosen_epoch, 4) if chosen_epoch else 0.0
+            for label in DENSITY_BUCKET_LABELS
+        },
+        "plan": plan,
+    }
 
 
 def load_accepted_records(dataset_path: str | Path, repo_root: str | Path) -> tuple[list[SampleRecord], dict[str, Any]]:
@@ -347,6 +585,10 @@ def encode_dataset(
     else:
         grid_rows = [resample_ascii_to_grid(record.ascii_output, rows, cols) for record in records]
         targets = torch.tensor([encode_grid(lines) for lines in grid_rows], dtype=torch.long)
+    ink_mask = targets != 0
+    if use_pad_token:
+        ink_mask = ink_mask & (targets != PAD_ID)
+    ink_density = ink_mask.float().sum(dim=1) / max(1, rows * cols)
     return EncodedData(
         images=images,
         captions=captions,
@@ -360,6 +602,7 @@ def encode_dataset(
         styles=styles,
         style_tags=style_tags,
         style_vocab=style_map,
+        ink_density=ink_density,
     )
 
 
@@ -447,6 +690,69 @@ def blank_penalty_loss(
     return logits.sum() * 0.0
 
 
+def _target_ink_mask(targets: torch.Tensor, pad_id: int | None = None) -> torch.Tensor:
+    ink_mask = targets != 0
+    if pad_id is not None:
+        ink_mask = ink_mask & (targets != pad_id)
+    return ink_mask
+
+
+def ink_amount_loss(
+    logits: torch.Tensor, targets: torch.Tensor, pad_id: int | None = None
+) -> torch.Tensor:
+    """Mean absolute gap between expected inked cells and target ink cells.
+
+    The gap is divided by the number of cells, so it is the fraction of the
+    whole grid that is over- or under-inked. This punishes both overdraw and
+    empty output.
+    """
+    _, n_cells, _ = logits.shape
+    predicted_ink = (1.0 - _blank_probabilities(logits, pad_id)).sum(dim=-1)
+    target_ink = _target_ink_mask(targets, pad_id).float().sum(dim=-1)
+    return (predicted_ink - target_ink).abs().mean() / max(1, n_cells)
+
+
+def _blur_ink_mask(mask: torch.Tensor, kernel_size: int) -> torch.Tensor:
+    if int(kernel_size) <= 1:
+        return mask
+    if int(kernel_size) % 2 == 0:
+        raise ValueError("contour blur kernel must be odd")
+    pad = int(kernel_size) // 2
+    padded = F.pad(mask.unsqueeze(1), (pad, pad, pad, pad), mode="replicate")
+    return F.avg_pool2d(padded, kernel_size=int(kernel_size), stride=1).squeeze(1)
+
+
+def contour_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    pad_id: int | None = None,
+    *,
+    grid_rows: int | None = None,
+    grid_cols: int | None = None,
+    blur_kernel: int = 5,
+) -> torch.Tensor:
+    """Coarse silhouette loss: compare blurred predicted and target ink masks.
+
+    Both ink masks are blurred with a box filter, so the loss cares about the
+    rough shape and placement of the blob rather than individual cells. Noise
+    or an empty grid misses the blurred silhouette and is punished.
+    """
+    batch, n_cells, _ = logits.shape
+    if grid_rows is None or grid_cols is None:
+        grid_rows, grid_cols = 1, n_cells
+    if grid_rows * grid_cols != n_cells:
+        raise ValueError(
+            f"grid {grid_rows}x{grid_cols} does not match {n_cells} predicted cells"
+        )
+    predicted_ink = (1.0 - _blank_probabilities(logits, pad_id)).view(
+        batch, grid_rows, grid_cols
+    )
+    target_ink = _target_ink_mask(targets, pad_id).float().view(batch, grid_rows, grid_cols)
+    predicted_blur = _blur_ink_mask(predicted_ink, int(blur_kernel))
+    target_blur = _blur_ink_mask(target_ink, int(blur_kernel))
+    return F.l1_loss(predicted_blur, target_blur)
+
+
 def _loss_and_accuracy(
     logits: torch.Tensor,
     targets: torch.Tensor,
@@ -455,6 +761,9 @@ def _loss_and_accuracy(
     structure_weight: float = 0.0,
     blank_class_weight: float = 1.0,
     blank_penalty_weight: float = 0.0,
+    ink_amount_weight: float = 0.0,
+    contour_weight: float = 0.0,
+    contour_blur_kernel: int = 5,
     grid_rows: int | None = None,
     grid_cols: int | None = None,
 ) -> tuple[torch.Tensor, float, float]:
@@ -479,6 +788,19 @@ def _loss_and_accuracy(
     if float(blank_penalty_weight) > 0.0:
         loss = loss + float(blank_penalty_weight) * blank_penalty_loss(
             logits, targets, pad_id=pad_id
+        )
+    if float(ink_amount_weight) > 0.0:
+        loss = loss + float(ink_amount_weight) * ink_amount_loss(
+            logits, targets, pad_id=pad_id
+        )
+    if float(contour_weight) > 0.0:
+        loss = loss + float(contour_weight) * contour_loss(
+            logits,
+            targets,
+            pad_id=pad_id,
+            grid_rows=grid_rows,
+            grid_cols=grid_cols,
+            blur_kernel=contour_blur_kernel,
         )
     predictions = logits.argmax(dim=-1)
     correct = (predictions == targets)
@@ -535,6 +857,14 @@ def train_epochs(
     structure_loss_weight: float = 0.0,
     blank_class_weight: float = 1.0,
     blank_penalty_weight: float = 0.0,
+    ink_amount_weight: float = 0.0,
+    contour_weight: float = 0.0,
+    contour_blur_kernel: int = 5,
+    balanced_density_sampling: bool = False,
+    density_epoch_size: int | None = None,
+    density_bucket_weights: tuple[float, ...] = DENSITY_DEFAULT_BUCKET_WEIGHTS,
+    density_max_row_repeats: int | None = None,
+    early_stopping_patience: int | None = None,
     log: Any = print,
 ) -> dict[str, Any]:
     if lr_schedule not in ("constant", "cosine", "plateau"):
@@ -559,6 +889,7 @@ def train_epochs(
     history: list[dict[str, Any]] = list(initial_history or [])
     step_losses: list[dict[str, Any]] = list(initial_step_losses or [])
     global_step = int(initial_step)
+    stopped_early = False
     start = time.time()
     for epoch in range(start_epoch, epochs + 1):
         epoch_start = time.time()
@@ -566,11 +897,25 @@ def train_epochs(
         # Per-epoch generator makes resume deterministic without saving RNG state.
         generator = torch.Generator().manual_seed(seed + epoch * 1009)
         model.train()
-        order = torch.randperm(len(train_idx), generator=generator).tolist()
+        if balanced_density_sampling:
+            epoch_densities = data.ink_density
+            if epoch_densities is None:
+                epoch_densities = torch.zeros(len(data.targets))
+            order = sample_density_balanced_indices(
+                train_idx,
+                epoch_densities,
+                epoch_seed=seed + epoch * 1009,
+                epoch_size=int(density_epoch_size or len(train_idx)),
+                weights=density_bucket_weights,
+                max_row_repeats=density_max_row_repeats,
+            )
+        else:
+            perm = torch.randperm(len(train_idx), generator=generator).tolist()
+            order = [train_idx[position] for position in perm]
         train_losses: list[float] = []
         train_accs: list[float] = []
         for start_i in range(0, len(order), batch_size):
-            batch_indices = [train_idx[position] for position in order[start_i : start_i + batch_size]]
+            batch_indices = order[start_i : start_i + batch_size]
             batch = torch.tensor(batch_indices, dtype=torch.long)
             targets = data.targets[batch]
             logits = batch_logits(model, data, batch)
@@ -581,6 +926,9 @@ def train_epochs(
                 structure_weight=structure_loss_weight,
                 blank_class_weight=blank_class_weight,
                 blank_penalty_weight=blank_penalty_weight,
+                ink_amount_weight=ink_amount_weight,
+                contour_weight=contour_weight,
+                contour_blur_kernel=contour_blur_kernel,
                 grid_rows=model.config.grid_rows,
                 grid_cols=model.config.grid_cols,
             )
@@ -597,11 +945,13 @@ def train_epochs(
         val_loss = float("nan")
         val_acc = float("nan")
         val_ink_acc = float("nan")
+        val_ink_gap = float("nan")
         val_pad_values: list[float] = []
         if val_idx:
             losses: list[float] = []
             accs: list[float] = []
             ink_accs: list[float] = []
+            ink_gaps: list[float] = []
             with torch.no_grad():
                 for start_i in range(0, len(val_idx), batch_size):
                     batch = torch.tensor(val_idx[start_i : start_i + batch_size], dtype=torch.long)
@@ -613,18 +963,25 @@ def train_epochs(
                         structure_weight=structure_loss_weight,
                         blank_class_weight=blank_class_weight,
                         blank_penalty_weight=blank_penalty_weight,
+                        ink_amount_weight=ink_amount_weight,
+                        contour_weight=contour_weight,
+                        contour_blur_kernel=contour_blur_kernel,
                         grid_rows=model.config.grid_rows,
                         grid_cols=model.config.grid_cols,
                     )
                     losses.append(float(loss.item()))
                     accs.append(char_acc)
                     ink_accs.append(ink_acc)
+                    ink_gaps.append(
+                        float(ink_amount_loss(logits, data.targets[batch], pad_id=model.pad_id).item())
+                    )
                     pad_acc = _pad_accuracy(logits, data.targets[batch], model.pad_id)
                     if pad_acc is not None:
                         val_pad_values.append(pad_acc)
             val_loss = float(np.mean(losses))
             val_acc = float(np.mean(accs))
             val_ink_acc = float(np.mean(ink_accs))
+            val_ink_gap = float(np.mean(ink_gaps))
         entry = {
             "epoch": epoch,
             "lr": round(current_lr, 8),
@@ -633,6 +990,7 @@ def train_epochs(
             "val_loss": None if math.isnan(val_loss) else round(val_loss, 6),
             "val_char_acc": None if math.isnan(val_acc) else round(val_acc, 4),
             "val_ink_acc": None if math.isnan(val_ink_acc) else round(val_ink_acc, 4),
+            "val_ink_gap": None if math.isnan(val_ink_gap) else round(val_ink_gap, 4),
             "val_pad_acc": (
                 round(float(np.mean(val_pad_values)), 4)
                 if val_pad_values
@@ -658,8 +1016,8 @@ def train_epochs(
         log(
             f"epoch {epoch:02d}/{epochs} lr={entry['lr']:.6f} train_loss={entry['train_loss']:.4f} "
             f"val_loss={entry['val_loss']} val_acc={entry['val_char_acc']} "
-            f"val_ink_acc={entry['val_ink_acc']} val_pad_acc={entry['val_pad_acc']} "
-            f"best_epoch={best_epoch} ({entry['seconds']}s)"
+            f"val_ink_acc={entry['val_ink_acc']} val_ink_gap={entry['val_ink_gap']} "
+            f"val_pad_acc={entry['val_pad_acc']} best_epoch={best_epoch} ({entry['seconds']}s)"
         )
         if snapshot_callback is not None:
             payload: dict[str, Any] = {
@@ -679,6 +1037,18 @@ def train_epochs(
             if snapshot_extra:
                 payload.update(snapshot_extra)
             snapshot_callback(payload)
+        if (
+            early_stopping_patience is not None
+            and best_epoch is not None
+            and epoch - int(best_epoch) >= int(early_stopping_patience)
+            and epoch < epochs
+        ):
+            log(
+                f"early stopping at epoch {epoch}: no val_loss improvement for "
+                f"{int(early_stopping_patience)} epoch(s) (best_epoch={best_epoch})"
+            )
+            stopped_early = True
+            break
     if best_state is None:
         best_state = _clone_state(model)
         best_epoch = epochs
@@ -691,6 +1061,8 @@ def train_epochs(
         "best_val_loss": best_val_loss,
         "best_state": best_state,
         "selected_metric": "val_loss" if val_idx else "last_epoch",
+        "epochs_run": len(history),
+        "stopped_early": stopped_early,
     }
 
 
@@ -801,7 +1173,16 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         f"- Local self-attention radius: {report['config'].get('local_attention_radius', 0)}",
         f"- Loss weights: structure={report.get('hyperparameters', {}).get('structure_loss_weight', 0.0)}, "
         f"blank class={report.get('hyperparameters', {}).get('blank_class_weight', 1.0)}, "
-        f"blank penalty={report.get('hyperparameters', {}).get('blank_penalty_weight', 0.0)}",
+        f"blank penalty={report.get('hyperparameters', {}).get('blank_penalty_weight', 0.0)}, "
+        f"ink amount={report.get('hyperparameters', {}).get('ink_amount_weight', 0.0)}, "
+        f"contour={report.get('hyperparameters', {}).get('contour_loss_weight', 0.0)} "
+        f"(blur kernel {report.get('hyperparameters', {}).get('contour_blur_kernel', 5)})",
+        f"- Spatial latent blocks: {report['config'].get('spatial_latent_blocks', 0)}",
+        f"- Balanced density sampling: {report.get('hyperparameters', {}).get('balanced_density_sampling', False)} "
+        f"(epoch size {report.get('hyperparameters', {}).get('density_epoch_size')}, "
+        f"weights {report.get('hyperparameters', {}).get('density_bucket_weights')}, "
+        f"max row repeats {report.get('hyperparameters', {}).get('density_max_row_repeats')})",
+        f"- Early stopping patience: {report.get('hyperparameters', {}).get('early_stopping_patience')}",
         f"- Dataset rows used: {report['records_used']} ({report['train_count']} train / {report['val_count']} val)",
         f"- Categories: {report['category_counts']}",
         f"- Excluded rows: {report['excluded']}",
@@ -813,15 +1194,37 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         "",
         "## Loss curve",
         "",
-        "| epoch | train_loss | train_char_acc | val_loss | val_char_acc | val_ink_acc | val_pad_acc | seconds |",
-        "|---|---|---|---|---|---|---|---|",
+        "| epoch | train_loss | train_char_acc | val_loss | val_char_acc | val_ink_acc | val_ink_gap | val_pad_acc | seconds |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for entry in report["training"]["history"]:
         lines.append(
             f"| {entry['epoch']} | {entry['train_loss']:.4f} | {entry['train_char_acc']:.3f} | "
             f"{entry['val_loss']} | {entry['val_char_acc']} | {entry['val_ink_acc']} | "
-            f"{entry.get('val_pad_acc')} | {entry['seconds']} |"
+            f"{entry.get('val_ink_gap')} | {entry.get('val_pad_acc')} | {entry['seconds']} |"
         )
+    density_report = report.get("density_sampling")
+    if density_report:
+        lines += [
+            "",
+            "## Ink-density buckets (train, before vs balanced epoch draws after)",
+            "",
+            f"- Mean target ink density: train {density_report.get('mean_density_train')}, "
+            f"val {density_report.get('mean_density_val')}",
+            f"- Balanced sampling: {density_report.get('balanced_sampling')}, "
+            f"epoch size {density_report.get('epoch_size')}, "
+            f"max row repeats {density_report.get('max_row_repeats')}",
+            "",
+            "| bucket | unique train rows | val rows | epoch draws | share |",
+            "|---|---|---|---|---|",
+        ]
+        for label in density_report["bucket_labels"]:
+            lines.append(
+                f"| {label} | {density_report['train_counts'][label]} | "
+                f"{density_report['val_counts'][label]} | "
+                f"{density_report['effective_epoch_counts'][label]} | "
+                f"{density_report['effective_epoch_share'][label]:.4f} |"
+            )
     lines += ["", "## Samples", ""]
     for sample in samples:
         lines += [
@@ -890,6 +1293,14 @@ def run_training(
     structure_loss_weight: float = 0.0,
     blank_class_weight: float = 1.0,
     blank_penalty_weight: float = 0.0,
+    ink_amount_weight: float = 0.0,
+    contour_loss_weight: float = 0.0,
+    contour_blur_kernel: int = 5,
+    balanced_density_sampling: bool = False,
+    density_epoch_size: int | None = None,
+    density_bucket_weights: tuple[float, ...] = DENSITY_DEFAULT_BUCKET_WEIGHTS,
+    density_max_row_repeats: int | None = None,
+    early_stopping_patience: int | None = None,
     log: Any = print,
 ) -> dict[str, Any]:
     if mode not in ("image_caption", "text_style"):
@@ -898,6 +1309,17 @@ def run_training(
         raise ValueError(f"unknown lr_schedule {lr_schedule!r}; expected constant, cosine or plateau")
     if not 0.0 <= float(confidence_threshold) <= 1.0:
         raise ValueError("confidence_threshold must be between 0 and 1")
+    if float(ink_amount_weight) < 0.0 or float(contour_loss_weight) < 0.0:
+        raise ValueError("ink_amount_weight and contour_loss_weight must be non-negative")
+    if int(contour_blur_kernel) < 1 or int(contour_blur_kernel) % 2 == 0:
+        raise ValueError("contour_blur_kernel must be a positive odd integer")
+    _normalize_density_weights(density_bucket_weights, list(DENSITY_BUCKET_LABELS))
+    if density_epoch_size is not None and int(density_epoch_size) < 1:
+        raise ValueError("density_epoch_size must be at least 1")
+    if density_max_row_repeats is not None and int(density_max_row_repeats) < 1:
+        raise ValueError("density_max_row_repeats must be at least 1")
+    if early_stopping_patience is not None and int(early_stopping_patience) < 1:
+        raise ValueError("early_stopping_patience must be at least 1")
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
@@ -981,6 +1403,15 @@ def run_training(
         use_pad_token=config.use_pad_token,
         image_preprocessing=config.image_preprocessing,
     )
+    density_sampling = build_density_sampling_report(
+        data.ink_density,
+        train_idx,
+        val_idx,
+        balanced=balanced_density_sampling,
+        epoch_size=density_epoch_size,
+        weights=density_bucket_weights,
+        max_row_repeats=density_max_row_repeats,
+    )
     config.vocab_size = len(data.vocab)
     model = AsciiGPT(config)
     log(
@@ -990,6 +1421,24 @@ def run_training(
         f"grid {config.grid_cols}x{config.grid_rows}, vocab {len(data.vocab)}, "
         f"styles {data.style_vocab}"
     )
+    if density_sampling is not None:
+        log(
+            "ink-density buckets (train, before): "
+            + ", ".join(
+                f"{label}={density_sampling['train_counts'][label]}"
+                for label in DENSITY_BUCKET_LABELS
+            )
+            + f"; mean_density={density_sampling['mean_density_train']}"
+        )
+        if balanced_density_sampling:
+            log(
+                f"balanced density sampling (after, {density_sampling['epoch_size']} draws/epoch, "
+                f"max_row_repeats={density_sampling['max_row_repeats']}): "
+                + ", ".join(
+                    f"{label}={density_sampling['effective_epoch_counts'][label]}"
+                    for label in DENSITY_BUCKET_LABELS
+                )
+            )
     snapshot_paths: list[str] = []
     snapshot_callback: Any = None
     snapshot_dir_path: Path | None = None
@@ -1034,7 +1483,7 @@ def run_training(
             "dim_feedforward", "caption_dim", "caption_max_len",
             "caption_encoder", "use_pad_token", "style_vocab_size",
             "decoder", "patch_size", "patch_dim", "patch_window",
-            "local_attention_radius", "image_preprocessing",
+            "local_attention_radius", "spatial_latent_blocks", "image_preprocessing",
         ):
             if field in saved_config:
                 saved_value = saved_config[field]
@@ -1044,6 +1493,8 @@ def run_training(
                 saved_value = "legacy"  # old snapshots used raw RGB
             elif field == "local_attention_radius":
                 saved_value = 0  # old snapshots had no local cell self-attention
+            elif field == "spatial_latent_blocks":
+                saved_value = 0  # old snapshots had no spatial latent grid
             else:
                 continue
             if getattr(config, field) != saved_value:
@@ -1110,6 +1561,14 @@ def run_training(
         structure_loss_weight=structure_loss_weight,
         blank_class_weight=blank_class_weight,
         blank_penalty_weight=blank_penalty_weight,
+        ink_amount_weight=ink_amount_weight,
+        contour_weight=contour_loss_weight,
+        contour_blur_kernel=contour_blur_kernel,
+        balanced_density_sampling=balanced_density_sampling,
+        density_epoch_size=density_epoch_size,
+        density_bucket_weights=density_bucket_weights,
+        density_max_row_repeats=density_max_row_repeats,
+        early_stopping_patience=early_stopping_patience,
         log=log,
     )
     selected_best_state = training.pop("best_state", None)
@@ -1143,6 +1602,8 @@ def run_training(
         "vocab": data.vocab,
         "style_vocab": data.style_vocab,
         "epochs": epochs,
+        "epochs_run": training.get("epochs_run", len(training.get("history", []))),
+        "stopped_early": bool(training.get("stopped_early", False)),
         "selected_epoch": training.get("best_epoch"),
         "selection_metric": training.get("selected_metric"),
         "best_epoch": training.get("best_epoch"),
@@ -1204,14 +1665,24 @@ def run_training(
             "structure_loss_weight": float(structure_loss_weight),
             "blank_class_weight": float(blank_class_weight),
             "blank_penalty_weight": float(blank_penalty_weight),
+            "ink_amount_weight": float(ink_amount_weight),
+            "contour_loss_weight": float(contour_loss_weight),
+            "contour_blur_kernel": int(contour_blur_kernel),
+            "balanced_density_sampling": bool(balanced_density_sampling),
+            "density_epoch_size": density_epoch_size,
+            "density_bucket_weights": [float(weight) for weight in density_bucket_weights],
+            "density_max_row_repeats": density_max_row_repeats,
+            "early_stopping_patience": early_stopping_patience,
             "snapshot_dir": str(snapshot_dir_path) if snapshot_dir_path is not None else None,
             "resume_from": resumed_from_str,
         },
+        "density_sampling": density_sampling,
         "selection": {
             "metric": training.get("selected_metric"),
             "best_epoch": training.get("best_epoch"),
             "best_val_loss": training.get("best_val_loss"),
-            "epochs_completed": epochs,
+            "epochs_completed": int(training.get("epochs_run", len(training.get("history", [])))),
+            "stopped_early": bool(training.get("stopped_early", False)),
         },
         "snapshots": snapshot_paths,
         "training": training,

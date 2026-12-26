@@ -93,6 +93,7 @@ class AsciiGPTConfig:
     patch_dim: int = 48
     patch_window: int = 1
     local_attention_radius: int = 1  # nearby-cell self-attention radius (0 disables)
+    spatial_latent_blocks: int = 0  # learned caption-conditioned layout grid blocks (0 disables)
     blank_logit_penalty: float = 0.0  # subtract from space/PAD logits for argmax decode
     image_preprocessing: str = "matched"  # matched | legacy (raw RGB, old checkpoints)
 
@@ -117,6 +118,9 @@ class AsciiGPTConfig:
         # local_attn weights; keep them loadable with the new field disabled.
         if "local_attention_radius" not in payload:
             values["local_attention_radius"] = 0
+        # Old checkpoints predate the spatial latent grid.
+        if "spatial_latent_blocks" not in payload:
+            values["spatial_latent_blocks"] = 0
         return cls(**values)
 
 
@@ -710,6 +714,8 @@ class AsciiGPT(nn.Module):
         self.segment_embedding = nn.Embedding(3, config.d_model)
         if int(config.local_attention_radius) < 0:
             raise ValueError("local_attention_radius must be non-negative")
+        if int(config.spatial_latent_blocks) < 0:
+            raise ValueError("spatial_latent_blocks must be non-negative")
         self.decoder_blocks = nn.ModuleList(
             [
                 MaskedCrossBlock(
@@ -724,6 +730,29 @@ class AsciiGPT(nn.Module):
                 for _ in range(config.n_layers)
             ]
         )
+        # Optional spatial latent: a learned position grid that cross-attends to
+        # the caption memory to build a layout before the per-cell decoder runs.
+        self.spatial_latent: nn.Parameter | None = None
+        self.spatial_blocks = nn.ModuleList()
+        if int(config.spatial_latent_blocks) > 0:
+            self.spatial_latent = nn.Parameter(
+                torch.zeros(1, config.n_cells, config.d_model)
+            )
+            nn.init.normal_(self.spatial_latent, std=0.02)
+            self.spatial_blocks = nn.ModuleList(
+                [
+                    MaskedCrossBlock(
+                        config.d_model,
+                        config.n_heads,
+                        config.dim_feedforward,
+                        config.dropout,
+                        local_attention_radius=int(config.local_attention_radius),
+                        grid_rows=config.grid_rows,
+                        grid_cols=config.grid_cols,
+                    )
+                    for _ in range(int(config.spatial_latent_blocks))
+                ]
+            )
         if self.patch_encoder is not None:
             local_mask = self._build_local_patch_mask()
             self.register_buffer("local_patch_mask", local_mask, persistent=False)
@@ -843,6 +872,12 @@ class AsciiGPT(nn.Module):
     ) -> torch.Tensor:
         memory, allowed = self._masked_memory_and_mask(images, caption_ids, style_ids)
         queries = self._masked_queries(caption_ids.shape[0], caption_ids.device)
+        if self.spatial_latent is not None:
+            batch = caption_ids.shape[0]
+            layout = self.spatial_latent.expand(batch, -1, -1) + queries
+            for block in self.spatial_blocks:
+                layout = block(layout, memory, allowed)
+            queries = queries + layout
         for block in self.decoder_blocks:
             queries = block(queries, memory, allowed)
         return self.head(self.norm(queries))
