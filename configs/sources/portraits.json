@@ -263,6 +263,131 @@
       "query": "Helen Keller photograph portrait 1904",
       "pick": 2,
       "notes": "young woman"
+    },
+    {
+      "query": "official portrait photograph prime minister",
+      "pick": 2,
+      "notes": "political portrait"
+    },
+    {
+      "query": "studio portrait photograph writer 20th century",
+      "pick": 2,
+      "notes": "writer portrait"
+    },
+    {
+      "query": "author portrait photograph black and white",
+      "pick": 2,
+      "notes": "author portrait"
+    },
+    {
+      "query": "scientist portrait photograph laboratory",
+      "pick": 2,
+      "notes": "scientist portrait"
+    },
+    {
+      "query": "composer portrait photograph 19th century",
+      "pick": 2,
+      "notes": "composer portrait"
+    },
+    {
+      "query": "painter portrait photograph 19th century",
+      "pick": 2,
+      "notes": "painter portrait"
+    },
+    {
+      "query": "philosopher portrait photograph",
+      "pick": 2,
+      "notes": "philosopher portrait"
+    },
+    {
+      "query": "poet portrait photograph 19th century",
+      "pick": 2,
+      "notes": "poet portrait"
+    },
+    {
+      "query": "astronaut official portrait NASA photograph",
+      "pick": 2,
+      "notes": "astronaut portrait"
+    },
+    {
+      "query": "suffragist portrait photograph",
+      "pick": 2,
+      "notes": "suffragist portrait"
+    },
+    {
+      "query": "abolitionist portrait photograph 19th century",
+      "pick": 2,
+      "notes": "abolitionist portrait"
+    },
+    {
+      "query": "Native American leader portrait photograph 19th century",
+      "pick": 2,
+      "notes": "historical portrait"
+    },
+    {
+      "query": "opera singer portrait photograph",
+      "pick": 2,
+      "notes": "singer portrait"
+    },
+    {
+      "query": "actress portrait photograph 1940s",
+      "pick": 2,
+      "notes": "actor portrait"
+    },
+    {
+      "query": "actor portrait photograph black and white",
+      "pick": 2,
+      "notes": "actor portrait"
+    },
+    {
+      "query": "judge supreme court official portrait photograph",
+      "pick": 2,
+      "notes": "judge portrait"
+    },
+    {
+      "query": "diplomat portrait photograph",
+      "pick": 2,
+      "notes": "diplomat portrait"
+    },
+    {
+      "query": "general military portrait photograph 19th century",
+      "pick": 2,
+      "notes": "military portrait"
+    },
+    {
+      "query": "explorer portrait photograph 20th century",
+      "pick": 2,
+      "notes": "explorer portrait"
+    },
+    {
+      "query": "mathematician portrait photograph",
+      "pick": 2,
+      "notes": "mathematician portrait"
+    },
+    {
+      "query": "physicist portrait photograph Nobel",
+      "pick": 2,
+      "notes": "physicist portrait"
+    },
+    {
+      "query": "biologist portrait photograph",
+      "pick": 2,
+      "notes": "biologist portrait"
+    },
+    {
+      "query": "economist portrait photograph",
+      "pick": 2,
+      "notes": "economist portrait"
+    },
+    {
+      "query": "architect portrait photograph",
+      "pick": 2,
+      "notes": "architect portrait"
+    },
+    {
+      "query": "photographer self portrait photograph black and white",
+      "pick": 2,
+      "notes": "photographer portrait"
     }
   ]
 }
