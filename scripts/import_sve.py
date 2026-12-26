@@ -12,7 +12,13 @@ each drawing and asking the local VLM; those are flagged for review.
 
 Usage:
     python scripts/import_sve.py --limit 12
+    python scripts/import_sve.py --ids asciitune_6184 apehex_3178
     python scripts/import_sve.py --limit 6 --caption-vlm
+
+The manifest row id is ``lineart_sve_<dataset id>``, so a specific drawing can be
+re-imported on a clean checkout with ``--ids``. The pinned revision and the
+dataset id are stored on every row, and captions live in
+``data/sources/lineart/captions.jsonl`` keyed by that id.
 """
 
 from __future__ import annotations
@@ -48,6 +54,42 @@ def download_parquet(path: Path) -> Path:
     return path
 
 
+def select_candidates(
+    rows: list[dict],
+    *,
+    min_quality: int = 4,
+    max_width: int = 80,
+    max_height: int = 40,
+    ids: list[str] | None = None,
+) -> list[dict]:
+    """Pick original drawings that fit the canvas, by rating then size.
+
+    When ``ids`` is given only those SVE dataset ids are kept and the rating
+    floor is ignored: an explicit list is a curation decision.
+    """
+    wanted = set(ids) if ids else None
+    originals: dict[str, dict] = {}
+    for row in rows:
+        if row.get("augmentation") != "original":
+            continue
+        originals.setdefault(row["ascii_art"], row)
+    candidates: list[dict] = []
+    for art, row in originals.items():
+        score = int(row.get("quality_score") or 0)
+        if wanted is None and score < min_quality:
+            continue
+        if wanted is not None and row.get("id") not in wanted:
+            continue
+        if not all(ch == "\n" or " " <= ch <= "~" for ch in art):
+            continue
+        lines = art.split("\n")
+        if len(lines) > max_height or any(len(line) > max_width for line in lines):
+            continue
+        candidates.append(row)
+    candidates.sort(key=lambda r: (-int(r.get("quality_score") or 0), -len(r["ascii_art"])))
+    return candidates
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parquet", default=str(ROOT / "data/sve-train.parquet"))
@@ -57,6 +99,8 @@ def main() -> int:
     parser.add_argument("--min-quality", type=int, default=4, help="dataset rating floor (0-5)")
     parser.add_argument("--canvas", default="80x40", help="max canvas as WxH")
     parser.add_argument("--caption-vlm", action="store_true", help="draft captions with the local VLM (flagged)")
+    parser.add_argument("--ids", nargs="*", default=None,
+                        help="import only these SVE dataset ids (e.g. asciitune_6184)")
     args = parser.parse_args()
 
     import pyarrow.parquet as pq
@@ -67,24 +111,17 @@ def main() -> int:
         raise SystemExit(f"checksum mismatch for {parquet}: {digest}")
     width, height = (int(v) for v in args.canvas.lower().split("x"))
 
-    rows = pq.read_table(parquet, columns=["ascii_art", "augmentation", "quality_score"]).to_pylist()
-    originals = {
-        row["ascii_art"]: int(row["quality_score"] or 0)
-        for row in rows
-        if row["augmentation"] == "original"
-    }
-    candidates = []
-    for art, score in originals.items():
-        if score < args.min_quality:
-            continue
-        if not all(ch == "\n" or " " <= ch <= "~" for ch in art):
-            continue
-        lines = art.split("\n")
-        if len(lines) > height or any(len(line) > width for line in lines):
-            continue
-        candidates.append((score, art))
-    candidates.sort(key=lambda item: (-item[0], -len(item[1])))
-    print(f"{len(originals):,} originals, {len(candidates):,} fit {width}x{height} with rating >= {args.min_quality}")
+    columns = ["id", "ascii_art", "augmentation", "quality_score", "category", "source", "description"]
+    rows = pq.read_table(parquet, columns=columns).to_pylist()
+    candidates = select_candidates(
+        rows,
+        min_quality=args.min_quality,
+        max_width=width,
+        max_height=height,
+        ids=args.ids,
+    )
+    print(f"{len(candidates):,} candidates fit {width}x{height}"
+          + (f" for ids {len(args.ids)}" if args.ids else f" with rating >= {args.min_quality}"))
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -99,8 +136,12 @@ def main() -> int:
             raise SystemExit("VLM captioning requested but transformers/torch are unavailable")
 
     written = 0
-    for index, (score, art) in enumerate(candidates[: args.limit]):
-        item_id = f"lineart_sve_{index:05d}"
+    selected = candidates if args.ids else candidates[: args.limit]
+    for row in selected:
+        art = row["ascii_art"]
+        score = int(row.get("quality_score") or 0)
+        sve_id = str(row["id"])
+        item_id = f"lineart_sve_{sve_id}"
         text = safe_ascii(art)
         path = out_dir / f"{item_id}.txt"
         path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
@@ -135,7 +176,13 @@ def main() -> int:
                 caption=caption,
                 notes=f"SVE rating {score}/5",
                 extra={
+                    "sve_id": sve_id,
                     "sve_quality": score,
+                    "sve_category": row.get("category"),
+                    "sve_source": row.get("source"),
+                    "sve_description": row.get("description"),
+                    "dataset_revision": REVISION,
+                    "dataset_url": DATASET_URL,
                     "rows": len(text.split("\n")),
                     "cols": max(len(line) for line in text.split("\n")),
                     "caption_state": "vlm_draft" if caption else "missing",

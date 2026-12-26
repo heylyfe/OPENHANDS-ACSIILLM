@@ -75,7 +75,7 @@ RETRYABLE_API_ERRORS = (
 )
 
 
-def api_get(params: dict, attempts: int = 4) -> dict:
+def api_get(params: dict, attempts: int = 5) -> dict:
     url = f"{API}?{urllib.parse.urlencode({**params, 'format': 'json'})}"
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(attempts):
@@ -95,7 +95,7 @@ def api_get(params: dict, attempts: int = 4) -> dict:
             # "no results", so batches silently added nothing.
             retryable = any(marker in code for marker in RETRYABLE_API_ERRORS)
             if retryable and attempt < attempts - 1:
-                time.sleep(4 * (attempt + 1))
+                time.sleep(5 * (attempt + 1))
                 continue
             raise RuntimeError(f"Commons API error for {params.get('titles') or params.get('gsrsearch')!r}: {error.get('code')}: {error.get('info')}")
         return data
@@ -139,7 +139,6 @@ def search_files(query: str, width: int, limit: int = 8) -> list[tuple[str, dict
             "prop": "imageinfo|revisions",
             "iiprop": "url|mime|extmetadata|size|timestamp|sha1",
             "rvprop": "ids|timestamp",
-            "rvlimit": "1",
             "iiurlwidth": str(width),
         }
     )
