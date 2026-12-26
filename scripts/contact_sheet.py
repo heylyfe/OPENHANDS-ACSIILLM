@@ -21,6 +21,21 @@ sys.path.insert(0, str(ROOT))
 from asciigpt.imaging import IMAGE_SUFFIXES  # noqa: E402
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+FONT_CANDIDATES = (
+    FONT,
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+
+def load_font(size: int = 14):
+    for candidate in FONT_CANDIDATES:
+        if Path(candidate).exists():
+            try:
+                return ImageFont.truetype(candidate, size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
 
 
 def main() -> int:
@@ -43,7 +58,7 @@ def main() -> int:
     cell_w, cell_h = args.thumb, args.thumb + 26
     sheet = Image.new("RGB", (cols * cell_w, rows * cell_h), (18, 18, 18))
     draw = ImageDraw.Draw(sheet)
-    font = ImageFont.truetype(FONT, 14)
+    font = load_font(14)
     for index, path in enumerate(files):
         r, c = divmod(index, cols)
         with Image.open(path) as img:
