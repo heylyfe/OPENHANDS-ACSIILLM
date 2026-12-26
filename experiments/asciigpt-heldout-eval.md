@@ -64,19 +64,46 @@ the earlier rows.
 
 | model | rows | char acc | non-space acc | ink F1 | blank acc |
 |---|---|---|---|---|---|
-| baseline (run 001) | 50 (all) | **0.4651** | 0.0593 | 0.3530 | **0.7205** |
-| improved (run 002) | 50 (all) | 0.3727 | **0.1997** | **0.4963** | 0.4692 |
+| baseline (run 001) | 50 (all) | 0.4651 | 0.0593 | 0.3530 | 0.7205 |
+| improved (run 002) | 50 (all) | 0.3727 | 0.1997 | 0.4963 | 0.4692 |
 | improved_clean (run 004, no-leak) | 50 (all) | 0.4945 | 0.0480 | 0.2623 | 0.7751 |
+| **masked_clean (run 006, no-leak, sample)** | 50 (all) | 0.4870 | **0.2115** | **0.5477** | 0.6639 |
+| masked_clean (run 006, no-leak, argmax) | 50 (all) | **0.5537** | 0.2528 | 0.5064 | **0.7395** |
 | baseline (run 001), unseen subset | 35 | **0.4773** | 0.0528 | 0.3380 | **0.7342** |
-| improved (run 002), unseen subset | 35 | 0.3656 | **0.1853** | **0.4827** | 0.4651 |
+| improved (run 002), unseen subset | 35 | 0.3656 | 0.1853 | 0.4827 | 0.4651 |
 | improved_clean (run 004, no-leak), unseen subset | 35 | 0.4729 | 0.0494 | 0.2796 | 0.7298 |
+| **masked_clean (run 006, no-leak, sample), unseen** | 35 | 0.4647 | **0.2016** | **0.5309** | 0.6296 |
+| masked_clean (run 006, no-leak, argmax), unseen | 35 | **0.5216** | 0.2385 | 0.4753 | 0.6933 |
 
-The clean run has the highest overall char accuracy and blank accuracy only because it
-draws much less ink: 276 generated ink cells per portrait on all 50, versus 457 in the
-target (the earlier improved model drew about 655). Its non-space accuracy and ink F1
-are below the baseline and well below the leaked run 002. The historical run 002 ink
-gain did not survive removing the 15 leaked portraits and selecting the checkpoint on
-clean validation loss.
+The clean causal run 004 has high char/blank accuracy only because it draws much less
+ink: 276 generated ink cells per portrait on all 50, versus 457 in the target. The new
+masked decoder run 006 (460,034 params, per-cell queries + local 3x3-patch
+cross-attention, matched crop/grayscale + style token) improves clean no-leak ink
+placement clearly: sample-mode ink F1 0.5477 vs baseline 0.3530 (+0.1947) and clean run
+004 0.2623 (+0.2854); non-space accuracy 0.2115 vs 0.0593 / 0.0480. It also beats the
+historical leaked run 002 ink F1 (0.4963) and non-space accuracy (0.1997) without seeing
+any held-out portrait. The gain repeats on the 35 unseen portraits (ink F1 0.5309,
+non-space 0.2016). Sample-mode all-50 char accuracy 0.4870 is above baseline 0.4651 but
+slightly below clean run 004's 0.4945; unseen-35 char 0.4647 is slightly below baseline
+0.4773. Argmax has the best char/blank scores (0.5537 / 0.7395 all 50) because it draws
+cleaner blank background, while sample mode has the highest ink F1.
+
+## Line-art held-out evaluation (2,000 recorded rows)
+
+Same top-k decode (temperature 0.9, top-k 20, seed 1337) on the recorded
+`data/state/held_out_lineart.json` split:
+
+| model | rows | char acc | non-space acc | ink F1 | blank acc |
+|---|---|---|---|---|---|
+| lineart_causal (run 005, old baseline) | 2000 | **0.4228** | 0.0470 | 0.4568 | **0.5717** |
+| lineart_masked (run 007, new, sample) | 2000 | 0.3994 | **0.0529** | **0.5230** | 0.5248 |
+| lineart_masked (run 007, new, argmax) | 2000 | 0.4903 | 0.0333 | 0.3171 | 0.7577 |
+
+The new masked text/style model has higher sample-mode ink F1 (+0.0662) and non-space
+accuracy (+0.0059) but lower char accuracy (-0.0234) and blank accuracy (-0.0469);
+argmax is mostly blank. Neither the old causal fragments nor the new dense glyph noise
+is readable line art. Full commands and 12 actual samples are in
+[asciigpt-masked-decoder.md](asciigpt-masked-decoder.md).
 
 Training validation numbers for context (note the clean split is different):
 
@@ -108,6 +135,14 @@ Training validation numbers for context (note the clean split is different):
   5 of 6 confidence-hybrid samples are blank and 1 is a solid `*` grid; sample-mode
   top-k outputs are blocks of `@`/`|`-like noise, not a person. Neither model is
   readable.
+- **Masked decoder follow-up (run 006) lifts clean held-out ink F1** from 0.2623 to
+  0.5477 (more than doubles vs clean causal run 004) and from 0.3530 to 0.5477 (+55%
+  vs baseline) with per-cell queries and local 3x3-patch cross-attention, and beats the
+  historical leaked run 002 on ink F1 and non-space accuracy without any held-out
+  overlap. It is still **not readable**: the actual held-out samples are abstract glyph
+  blocks/silhouettes.
+  Text/style masked run 007 also trains/evaluates but is blank-biased/unreadable. See
+  [asciigpt-masked-decoder.md](asciigpt-masked-decoder.md).
 - Sample pairs (first 3 held-out portraits, target and generated text) are saved out of
   git at `data/reports/asciigpt/heldout-eval/baseline_samples/`,
   `data/reports/asciigpt/heldout-eval/improved_samples/` and
@@ -122,21 +157,22 @@ Training validation numbers for context (note the clean split is different):
 
 ## What to try next
 
-- **Spatial conditioning is the blocker.** `ImageEncoder` shrinks the image through a
-  CNN and adaptive-average-pools it to one 2x3 map (a single 128-d vector), so the
-  causal decoder gets no per-cell spatial layout. A 693k model fed one global image
-  vector plus a caption cannot map pixels to 1,152 grid cells from 115 examples.
-  Next: use image patch tokens with cross-attention (or a per-cell feature map/CNN
-  upsampler) and a bigger clean image+caption pool beyond 128 rows.
-- **Exposure bias/decoding.** The decoder copies its own prefix: greedy generation
-  immediately collapses to `PAD`/`*` runs even on training rows, and confidence-hybrid
-  decoding falls into the same trap. Next: scheduled-sampling/noisy-prefix training,
-  or a non-autoregressive per-cell classification decoder (masked grid) so each cell is
-  predicted from the image features without feeding previous glyphs.
+- **Spatial conditioning is now implemented (run 006).** `PatchEncoder` (Conv2d 3x3
+  patches) + per-cell masked queries attend only to local patches (`patch_window=1`),
+  with no global pooling, matched crop/grayscale input and a category style token. This
+  is the best clean image model so far on held-out ink F1/non-space accuracy, but still
+  not readable. Remaining image gaps: a clean image+caption pool beyond 128 rows, more
+  decoder capacity (or local cell self-attention to coordinate strokes), and better
+  glyph/contour losses or teachers. Do not tune on the held-out portraits.
+- **Exposure bias is fixed by the masked decoder, but layout is still crude.** The
+  per-cell decoder does not copy a PAD prefix; argmax now draws cleaner blank
+  background and silhouettes, yet the generated grids remain abstract glyph blocks.
 - **Calibrate blank versus ink.** Keep evaluating on the recorded split; report
-  per-cell precision/recall and ink counts alongside blank accuracy so blank collapse
+  non-space accuracy, ink F1 and ink counts alongside blank accuracy so blank collapse
   cannot look like a char-accuracy win.
-- **Line-art text/style** has the same validation-loss improvement but blank collapse
-  (run 005, 6 epochs: val loss 1.1751 -> 1.0283, pad accuracy 0.9877; confidence
-  samples blank, top-k samples glyph fragments). See
-  `experiments/asciigpt-baseline.md` for run 005 and the decode probes.
+- **Line-art text/style masked run 007 is a negative result.** It trains/evaluates but
+  underfits (val loss 2.0502 vs causal run 005 1.0283; argmax blank; sample mode dense
+  glyph noise) because 800 independent cell queries conditioned only on a caption have
+  no image or prefix context. Needs a spatial latent/self-attention, larger capacity or
+  an anti-blank-collapse autoregressive recipe; keep the recorded 2,000-row split for
+  honest checks.

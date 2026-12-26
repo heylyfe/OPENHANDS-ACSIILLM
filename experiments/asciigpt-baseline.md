@@ -331,6 +331,10 @@ python scripts/train_asciigpt.py --mode text_style --categories line_art \
   epoch-6 best state. Train loss 1.3269 -> 1.0163; val loss 1.1751 -> 1.0283; val char
   accuracy 0.6888, non-space 0.4705, pad accuracy 0.9877 (padding increased sharply
   from epoch 1's 0.7695 once the model learned the blank background).
+- Held-out line-art evaluation (2,000 recorded rows, sample decode top-k 0.9/20, seed
+  1337): char 0.4228, non-space 0.0470, ink F1 0.4568, blank 0.5717; generated 352.6
+  ink cells vs 409.9 target. Still unreadable; table in
+  [asciigpt-masked-decoder.md](asciigpt-masked-decoder.md).
 - Samples (6 validation rows: castle, ghost, angel, pelican, bison, skier) are in
   `data/reports/asciigpt/005-lineart-text-long/`. With the report's confidence-hybrid
   decode (threshold 0.6, temperature 0.5, top-k 10), **all 6 generated grids are
@@ -357,3 +361,18 @@ python scripts/train_asciigpt.py --mode text_style --categories line_art \
   training/prefill path avoids the seq x seq score matrix; cached single-token decode
   keeps the manual path. A test checks streamed KV-cache output matches the fused path
   and that future tokens do not affect earlier positions.
+
+## Runs 006/007 - masked per-cell decoder
+
+Per-cell masked decoder with local image patch cross-attention, matched crop/grayscale
+preprocessing and style conditioning are implemented in commits `9d012e8`, `558fa19`,
+`ce6667a`. Run 006 is a clean image model (**460,034 params**, 128 rows after
+`--drop-held-out`, 60 epochs, best val epoch 26 val loss 1.5725); run 007 is the masked
+text/style line-art model (**962,722 params**, 15,830/2,000 split, 5 epochs, best val
+epoch 3 val loss 2.0502). Clean held-out portrait results: run 006 char 0.4870, non-space
+0.2115, ink F1 0.5477, blank 0.6639 (baseline 0.4651 / 0.0593 / 0.3530 / 0.7205; clean
+causal run 004 0.4945 / 0.0480 / 0.2623 / 0.7751); argmax char 0.5537, non-space 0.2528,
+ink F1 0.5064. Line-art held-out: old causal run 005 char 0.4228, non-space 0.0470, ink
+F1 0.4568; new masked run 007 char 0.3994, non-space 0.0529, ink F1 0.5230. Neither
+mode is readable yet. Full commands, tables and 12 actual generated samples are in
+[asciigpt-masked-decoder.md](asciigpt-masked-decoder.md).

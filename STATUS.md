@@ -49,7 +49,7 @@ weights stay out of git.
   schedules, best-validation-loss checkpoint selection, unique per-epoch snapshots with
   resume and validation, confidence-hybrid decode (argmax on high-confidence cells,
   low-temperature top-k elsewhere), fused SDPA causal attention on the training/prefill
-  path. **140 tests passing**.
+  path. **140 tests passing at that point (147 now)**.
 - Run 004 clean no-leak image+caption: 690,034 params (754-token vocab), 128 clean rows
   (115/13; 15 held-out face rows dropped), 60 epochs, cosine 0.003 -> 0.0003, best val
   epoch 11 (val loss 1.2760, val char 0.6238, non-space 0.5177). Clean held-out: char
@@ -59,13 +59,43 @@ weights stay out of git.
   (val loss 1.0283, val char 0.6888, non-space 0.4705, pad 0.9877; train 1.0163).
   Confidence-hybrid samples all blank; top-k probes are unreadable fragments. Epoch 1
   was manual attention (1047s), epochs 2-6 resumed with fused SDPA (126-140s each; total
-  1716s training). Samples not readable.
+  1716s training). Samples not readable. Held-out line-art (2,000 rows, sample decode
+  0.9/20/1337): char 0.4228, non-space 0.0470, ink F1 0.4568, blank 0.5717.
+- Masked per-cell decoder + local image patch cross-attention (commits `9d012e8`,
+  `558fa19`, `ce6667a`): `masked_cell` is the default decoder for new configs/CLI, with
+  per-cell row/col queries (target-independent parallel logits), Conv2d `PatchEncoder`
+  patch tokens and a `local_patch_mask` (`patch_window=1`, 3x3 patches around each cell's
+  patch) with **no global image pooling**; caption + style tokens join memory. Image
+  preprocessing `matched` applies the converter's stored crop box and grayscale; legacy
+  checkpoints infer `legacy` raw RGB and causal decoder and still load strictly. Masked
+  image runs are conditioned on style tags `portrait`/`object`/`shading` (face,
+  general_object, detailed_shading); text/style uses `line_art`.
+- GitHub Actions pytest workflow (`.github/workflows/tests.yml`, commit `f735fd6`):
+  ubuntu, Python 3.11, installs requirements, runs `python -m pytest tests -q` on every
+  push/PR with Hugging Face offline env vars (synthetic/smoke tests only, no downloads or
+  real training). **147 tests passing** locally.
+- Run 006 clean masked image model (`data/checkpoints/asciigpt_masked_image_001.pt`):
+  460,034 params, 128 clean rows (115/13 after dropping 15 held-out face rows), 60 epochs
+  cosine, best val epoch 26 (val loss 1.5725, val char 0.4800, non-space 0.4338; 164.01s).
+  Clean held-out: char 0.4870, non-space 0.2115, ink F1 0.5477, blank 0.6639 (all 50),
+  unseen 35: 0.4647 / 0.2016 / 0.5309 / 0.6296; argmax all 50: 0.5537 / 0.2528 / 0.5064
+  / 0.7395. Clean ink F1 more than doubles vs causal run 004 (0.2623) and rises 55%
+  vs baseline (0.3530), and beats historical leaked run 002 (0.4963) without overlap;
+  still not readable.
+- Run 007 masked text/style line-art model (`data/checkpoints/asciigpt_masked_lineart_001.pt`):
+  962,722 params, 15,830/2,000 split, 40x20, 5 epochs cosine, best val epoch 3 (val loss
+  2.0502, char 0.3815, non-space 0.0372; 351.93s). Held-out line-art 2,000 rows: char
+  0.3994, non-space 0.0529, ink F1 0.5230, blank 0.5248 (sample decode); argmax 0.4903 /
+  0.0333 / 0.3171 / 0.7577. Old causal run 005 side-by-side: 0.4228 / 0.0470 / 0.4568 /
+  0.5717. Masked sample mode has higher ink F1 but lower char/blank accuracy; dense
+  glyph noise, argmax mostly blank; not readable. Full report with 6 portrait + 6
+  line-art actual samples: `experiments/asciigpt-masked-decoder.md`.
 
 ## Current numbers
 
 | item | value |
 |---|---|
-| tests on main | 140 passing |
+| tests on main | 147 passing |
 | tracked baseline accepted rows | 213 (34 face, 35 general_object, 74 detailed_shading, 70 line_art) |
 | local full accepted rows (incl. research-only imports) | 17,973 (34 face, 35 general_object, 74 detailed_shading, 17,830 line_art) |
 | portrait sources / curated caption entries | 110 / 112 |
@@ -78,26 +108,34 @@ weights stay out of git.
 | ASCII-GPT run 003 | 1,016,034 params; 15,830/2,000 train/val; 1 epoch; train 1.3324; val 1.1806; char 0.6733, non-space 0.4577, pad 0.7685 |
 | ASCII-GPT run 004 (clean image) | 690,034 params; 128 clean rows (115/13), 60 epochs cosine, selected epoch 11: train 1.2479, val 1.2760, char 0.6238, non-space 0.5177 |
 | ASCII-GPT run 005 (line-art 6 epochs) | 1,016,034 params; 15,830/2,000 train/val; 6 epochs cosine, selected epoch 6: train 1.0163, val 1.0283, char 0.6888, non-space 0.4705, pad 0.9877 |
-| held-out portrait eval (50 / unseen 35) | baseline char 0.4651 / 0.4773, ink 0.0593 / 0.0528; improved char 0.3727 / 0.3656, ink 0.1997 / 0.1853; improved_clean no-leak char 0.4945 / 0.4729, ink 0.0480 / 0.0494, ink F1 0.2623 / 0.2796 |
+| ASCII-GPT run 006 (masked image) | 460,034 params; 128 clean rows (115/13), 60 epochs, selected epoch 26: val 1.5725, char 0.4800, non-space 0.4338 |
+| ASCII-GPT run 007 (masked line-art) | 962,722 params; 15,830/2,000 split, 5 epochs, selected epoch 3: val 2.0502, char 0.3815, non-space 0.0372 |
+| held-out portrait eval (50 / unseen 35) | baseline char 0.4651 / 0.4773, ink 0.0593 / 0.0528; improved char 0.3727 / 0.3656, ink 0.1997 / 0.1853; improved_clean no-leak char 0.4945 / 0.4729, ink 0.0480 / 0.0494, ink F1 0.2623 / 0.2796; masked_clean sample char 0.4870 / 0.4647, ink 0.2115 / 0.2016, ink F1 0.5477 / 0.5309; masked argmax char 0.5537 / 0.5216, ink 0.2528 / 0.2385, ink F1 0.5064 / 0.4753 |
+| held-out line-art eval (2,000) | causal run 005 char 0.4228, ink 0.0470, ink F1 0.4568; masked run 007 sample char 0.3994, ink 0.0529, ink F1 0.5230; argmax char 0.4903, ink F1 0.3171 |
 
 Checkpoints and reports (all gitignored): `data/checkpoints/asciigpt_tiny_001.pt`,
 `asciigpt_tiny_v2_001.pt`, `asciigpt_tiny_v2_002_clean.pt`,
-`asciigpt_lineart_text_001.pt`, `asciigpt_lineart_text_002.pt`; reports under
+`asciigpt_lineart_text_001.pt`, `asciigpt_lineart_text_002.pt`,
+`asciigpt_masked_image_001.pt`, `asciigpt_masked_lineart_001.pt`; reports under
 `data/reports/asciigpt/001-tiny-baseline/`, `002-improved-image/`,
-`003-lineart-text/`, `004-image-clean/`, `005-lineart-text-long/`, `heldout-eval/`,
-`heldout-eval-clean/`; snapshots under `data/checkpoints/snapshots/`.
+`003-lineart-text/`, `004-image-clean/`, `005-lineart-text-long/`,
+`006-image-masked-clean/`, `007-lineart-masked/`, `heldout-eval/`,
+`heldout-eval-clean/`, `heldout-eval-masked/`, `heldout-eval-lineart/`, and argmax
+probe dirs; snapshots under `data/checkpoints/snapshots/`.
 
 ## Next
 
-1. Image readability is still **no**. The main blockers are architectural: the image
-   encoder pools to one global vector (no spatial cross-attention), and autoregressive
-   decoding copies its own PAD/`*` prefix. Try patch-image cross-attention or a masked
-   per-cell decoder, and grow the clean image+caption pool beyond 128 rows.
-2. Line-art text/style is still **no** after 6 epochs: val loss improved but samples
-   are blank (confidence) or unreadable fragments (top-k). Continue with more clean
-   data/caption quality, a larger sequence model, and non-autoregressive decoding;
-   keep the recorded `data/state/held_out_lineart.json` split.
+1. Image readability is still **no**, but the global-image-vector bottleneck is fixed:
+   run 006's clean held-out ink F1 is 0.5477 vs baseline 0.3530 and clean causal run 004
+   0.2623. Remaining image blockers: only 128 clean training rows, small decoder
+   capacity (try local cell self-attention or more layers), glyph/contour losses and
+   better teachers. Argmax produces blocky silhouettes; sample mode produces abstract
+   glyph textures.
+2. Line-art text/style masked run 007 is a negative result: independent caption-only
+   cells underfit (val loss 2.0502 vs causal 1.0283; argmax blank, sample dense glyph
+   noise). Needs spatial latent/self-attention conditioning, more capacity/data or an
+   anti-blank-collapse autoregressive recipe; keep the recorded 2,000-row split.
 3. Keep reporting ink precision/recall alongside blank accuracy so blank collapse is
    not mistaken for a win; do not tune on the held-out portraits.
 4. Pickapic rows stay `research_only` until Nate decides the licence; temporary deploy
-   key and local SSH files were removed after the final push.
+   key and local SSH files are removed after the final push.
