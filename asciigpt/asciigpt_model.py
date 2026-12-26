@@ -96,6 +96,7 @@ class AsciiGPTConfig:
     spatial_latent_blocks: int = 0  # learned caption-conditioned layout grid blocks (0 disables)
     blank_logit_penalty: float = 0.0  # subtract from space/PAD logits for argmax decode
     image_preprocessing: str = "matched"  # matched | legacy (raw RGB, old checkpoints)
+    allowed_glyphs: str = ""  # optional cap on decoded glyph types; empty = all 95 chars
 
     @property
     def n_cells(self) -> int:
@@ -121,6 +122,9 @@ class AsciiGPTConfig:
         # Old checkpoints predate the spatial latent grid.
         if "spatial_latent_blocks" not in payload:
             values["spatial_latent_blocks"] = 0
+        # Old checkpoints have no glyph-type cap.
+        if "allowed_glyphs" not in payload:
+            values["allowed_glyphs"] = ""
         return cls(**values)
 
 
@@ -756,6 +760,18 @@ class AsciiGPT(nn.Module):
         if self.patch_encoder is not None:
             local_mask = self._build_local_patch_mask()
             self.register_buffer("local_patch_mask", local_mask, persistent=False)
+        glyph_mask = torch.ones(output_size, dtype=torch.bool)
+        allowed = str(config.allowed_glyphs or "")
+        if allowed:
+            glyph_mask = torch.zeros(output_size, dtype=torch.bool)
+            glyph_mask[0] = True  # blank space always allowed
+            for ch in allowed:
+                index = CHAR_TO_INDEX.get(ch)
+                if index is not None:
+                    glyph_mask[index] = True
+            if self.pad_id is not None and self.pad_id < output_size:
+                glyph_mask[self.pad_id] = True
+        self.register_buffer("glyph_mask", glyph_mask, persistent=False)
 
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters())
@@ -994,6 +1010,9 @@ class AsciiGPT(nn.Module):
             return chosen.reshape(shape)
 
         def choose(logits: torch.Tensor) -> torch.Tensor:
+            allowed_mask = getattr(self, "glyph_mask", None)
+            if allowed_mask is not None and not bool(allowed_mask.all()):
+                logits = logits.masked_fill(~allowed_mask.to(logits.device), -1e9)
             if mode == "argmax":
                 bias = float(getattr(self.config, "blank_logit_penalty", 0.0) or 0.0)
                 if bias > 0.0:

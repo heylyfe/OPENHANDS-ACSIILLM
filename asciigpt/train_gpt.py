@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .asciigpt_model import (
+    CHARSET,
     CHAR_TO_INDEX,
     N_CHARS,
     PAD_ID,
@@ -753,6 +754,119 @@ def contour_loss(
     return F.l1_loss(predicted_blur, target_blur)
 
 
+GLYPH_CLASS_LIGHT = set(".,:;`'^~-_\"")
+GLYPH_CLASS_MEDIUM = set("=+*!/\\|<>()[]{}?")
+
+
+def glyph_class_index(char_index: int) -> int:
+    """Ink-weight class for a CHARSET index: 0 blank, 1 light, 2 medium, 3 heavy."""
+    if int(char_index) == 0:
+        return 0
+    if char_index < 0 or char_index >= N_CHARS:
+        return 0
+    ch = CHARSET[int(char_index)]
+    if ch in GLYPH_CLASS_LIGHT:
+        return 1
+    if ch in GLYPH_CLASS_MEDIUM:
+        return 2
+    return 3
+
+
+GLYPH_CLASS_INDEX = tuple(glyph_class_index(i) for i in range(N_CHARS))
+
+
+def glyph_class_loss(
+    logits: torch.Tensor, targets: torch.Tensor, pad_id: int | None = None
+) -> torch.Tensor:
+    """Cross-entropy on ink-weight glyph classes instead of exact characters.
+
+    Punctuation noise often picks a glyph of the wrong visual weight for a cell.
+    This loss groups chars into blank / light / medium / heavy classes and asks
+    the model to put its glyph probability mass in the target's class. PAD cells
+    count as blank.
+    """
+    vocab = logits.shape[-1]
+    probs = torch.softmax(logits, dim=-1)
+    class_members: list[list[int]] = [[] for _ in range(4)]
+    for index in range(min(N_CHARS, vocab)):
+        class_members[GLYPH_CLASS_INDEX[index]].append(index)
+    class_probs = []
+    for members in class_members:
+        if members:
+            class_probs.append(probs[..., members].sum(dim=-1))
+        else:
+            class_probs.append(torch.zeros_like(probs[..., 0]))
+    stacked = torch.stack(class_probs, dim=-1)
+    lookup = torch.zeros(max(vocab, N_CHARS + 1), dtype=torch.long, device=logits.device)
+    for index in range(min(N_CHARS, vocab)):
+        lookup[index] = GLYPH_CLASS_INDEX[index]
+    target_classes = lookup[targets.clamp(min=0, max=lookup.shape[0] - 1)]
+    return F.nll_loss(
+        torch.log(stacked.clamp_min(1e-8)).reshape(-1, 4),
+        target_classes.reshape(-1),
+    )
+
+
+def continuity_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    pad_id: int | None = None,
+    *,
+    grid_rows: int | None = None,
+    grid_cols: int | None = None,
+) -> torch.Tensor:
+    """Local stroke-continuity loss on neighbouring cell pairs.
+
+    For each horizontal and vertical neighbour pair, compare the predicted
+    probability that both cells are inked with the target both-inked state, and
+    the probability that both are blank with the target both-blank state. This
+    rewards neighbouring inked cells that form strokes and penalises isolated
+    ink dots or extra ink in blank regions.
+    """
+    batch, n_cells, _ = logits.shape
+    if grid_rows is None or grid_cols is None:
+        grid_rows, grid_cols = 1, n_cells
+    if grid_rows * grid_cols != n_cells:
+        raise ValueError(
+            f"grid {grid_rows}x{grid_cols} does not match {n_cells} predicted cells"
+        )
+    predicted_ink = (1.0 - _blank_probabilities(logits, pad_id)).view(
+        batch, grid_rows, grid_cols
+    )
+    target_ink = _target_ink_mask(targets, pad_id).float().view(batch, grid_rows, grid_cols)
+    terms: list[torch.Tensor] = []
+    if grid_cols > 1:
+        pi, pj = predicted_ink[:, :, :-1], predicted_ink[:, :, 1:]
+        ti, tj = target_ink[:, :, :-1], target_ink[:, :, 1:]
+        terms.append(F.l1_loss(pi * pj, ti * tj))
+        terms.append(F.l1_loss((1.0 - pi) * (1.0 - pj), (1.0 - ti) * (1.0 - tj)))
+    if grid_rows > 1:
+        pi, pj = predicted_ink[:, :-1, :], predicted_ink[:, 1:, :]
+        ti, tj = target_ink[:, :-1, :], target_ink[:, 1:, :]
+        terms.append(F.l1_loss(pi * pj, ti * tj))
+        terms.append(F.l1_loss((1.0 - pi) * (1.0 - pj), (1.0 - ti) * (1.0 - tj)))
+    if not terms:
+        return logits.sum() * 0.0
+    return sum(terms) / len(terms)
+
+
+def build_allowed_glyphs(targets: torch.Tensor, glyph_cap: int, train_idx: list[int]) -> str:
+    """Top ``glyph_cap`` non-blank glyph types by training-target frequency."""
+    if int(glyph_cap) <= 0:
+        return ""
+    counts: dict[int, int] = {}
+    for index in train_idx:
+        values = targets[index].tolist()
+        for value in values:
+            value = int(value)
+            if value <= 0 or value >= N_CHARS:
+                continue
+            counts[value] = counts.get(value, 0) + 1
+    ordered = sorted(counts, key=lambda idx: (-counts[idx], idx))
+    picked = ordered[: int(glyph_cap)]
+    return "".join(CHARSET[idx] for idx in sorted(picked))
+
+
 def _loss_and_accuracy(
     logits: torch.Tensor,
     targets: torch.Tensor,
@@ -764,6 +878,8 @@ def _loss_and_accuracy(
     ink_amount_weight: float = 0.0,
     contour_weight: float = 0.0,
     contour_blur_kernel: int = 5,
+    continuity_weight: float = 0.0,
+    glyph_class_weight: float = 0.0,
     grid_rows: int | None = None,
     grid_cols: int | None = None,
 ) -> tuple[torch.Tensor, float, float]:
@@ -801,6 +917,18 @@ def _loss_and_accuracy(
             grid_rows=grid_rows,
             grid_cols=grid_cols,
             blur_kernel=contour_blur_kernel,
+        )
+    if float(continuity_weight) > 0.0:
+        loss = loss + float(continuity_weight) * continuity_loss(
+            logits,
+            targets,
+            pad_id=pad_id,
+            grid_rows=grid_rows,
+            grid_cols=grid_cols,
+        )
+    if float(glyph_class_weight) > 0.0:
+        loss = loss + float(glyph_class_weight) * glyph_class_loss(
+            logits, targets, pad_id=pad_id
         )
     predictions = logits.argmax(dim=-1)
     correct = (predictions == targets)
@@ -860,6 +988,8 @@ def train_epochs(
     ink_amount_weight: float = 0.0,
     contour_weight: float = 0.0,
     contour_blur_kernel: int = 5,
+    continuity_weight: float = 0.0,
+    glyph_class_weight: float = 0.0,
     balanced_density_sampling: bool = False,
     density_epoch_size: int | None = None,
     density_bucket_weights: tuple[float, ...] = DENSITY_DEFAULT_BUCKET_WEIGHTS,
@@ -929,6 +1059,8 @@ def train_epochs(
                 ink_amount_weight=ink_amount_weight,
                 contour_weight=contour_weight,
                 contour_blur_kernel=contour_blur_kernel,
+                continuity_weight=continuity_weight,
+                glyph_class_weight=glyph_class_weight,
                 grid_rows=model.config.grid_rows,
                 grid_cols=model.config.grid_cols,
             )
@@ -966,6 +1098,8 @@ def train_epochs(
                         ink_amount_weight=ink_amount_weight,
                         contour_weight=contour_weight,
                         contour_blur_kernel=contour_blur_kernel,
+                        continuity_weight=continuity_weight,
+                        glyph_class_weight=glyph_class_weight,
                         grid_rows=model.config.grid_rows,
                         grid_cols=model.config.grid_cols,
                     )
@@ -1176,7 +1310,11 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         f"blank penalty={report.get('hyperparameters', {}).get('blank_penalty_weight', 0.0)}, "
         f"ink amount={report.get('hyperparameters', {}).get('ink_amount_weight', 0.0)}, "
         f"contour={report.get('hyperparameters', {}).get('contour_loss_weight', 0.0)} "
-        f"(blur kernel {report.get('hyperparameters', {}).get('contour_blur_kernel', 5)})",
+        f"(blur kernel {report.get('hyperparameters', {}).get('contour_blur_kernel', 5)}), "
+        f"continuity={report.get('hyperparameters', {}).get('continuity_weight', 0.0)}, "
+        f"glyph class={report.get('hyperparameters', {}).get('glyph_class_weight', 0.0)}, "
+        f"glyph cap={report.get('hyperparameters', {}).get('glyph_cap', 0)} "
+        f"({report.get('hyperparameters', {}).get('allowed_glyphs', '')!r})",
         f"- Spatial latent blocks: {report['config'].get('spatial_latent_blocks', 0)}",
         f"- Balanced density sampling: {report.get('hyperparameters', {}).get('balanced_density_sampling', False)} "
         f"(epoch size {report.get('hyperparameters', {}).get('density_epoch_size')}, "
@@ -1296,6 +1434,9 @@ def run_training(
     ink_amount_weight: float = 0.0,
     contour_loss_weight: float = 0.0,
     contour_blur_kernel: int = 5,
+    continuity_weight: float = 0.0,
+    glyph_class_weight: float = 0.0,
+    glyph_cap: int = 0,
     balanced_density_sampling: bool = False,
     density_epoch_size: int | None = None,
     density_bucket_weights: tuple[float, ...] = DENSITY_DEFAULT_BUCKET_WEIGHTS,
@@ -1311,6 +1452,10 @@ def run_training(
         raise ValueError("confidence_threshold must be between 0 and 1")
     if float(ink_amount_weight) < 0.0 or float(contour_loss_weight) < 0.0:
         raise ValueError("ink_amount_weight and contour_loss_weight must be non-negative")
+    if float(continuity_weight) < 0.0 or float(glyph_class_weight) < 0.0:
+        raise ValueError("continuity_weight and glyph_class_weight must be non-negative")
+    if int(glyph_cap) < 0:
+        raise ValueError("glyph_cap must be non-negative")
     if int(contour_blur_kernel) < 1 or int(contour_blur_kernel) % 2 == 0:
         raise ValueError("contour_blur_kernel must be a positive odd integer")
     _normalize_density_weights(density_bucket_weights, list(DENSITY_BUCKET_LABELS))
@@ -1412,6 +1557,8 @@ def run_training(
         weights=density_bucket_weights,
         max_row_repeats=density_max_row_repeats,
     )
+    if int(glyph_cap) > 0:
+        config.allowed_glyphs = build_allowed_glyphs(data.targets, int(glyph_cap), train_idx)
     config.vocab_size = len(data.vocab)
     model = AsciiGPT(config)
     log(
@@ -1484,9 +1631,12 @@ def run_training(
             "caption_encoder", "use_pad_token", "style_vocab_size",
             "decoder", "patch_size", "patch_dim", "patch_window",
             "local_attention_radius", "spatial_latent_blocks", "image_preprocessing",
+            "allowed_glyphs",
         ):
             if field in saved_config:
                 saved_value = saved_config[field]
+            elif field == "allowed_glyphs":
+                saved_value = ""
             elif field == "decoder":
                 saved_value = "causal"  # old snapshots predate the decoder field
             elif field == "image_preprocessing":
@@ -1564,6 +1714,8 @@ def run_training(
         ink_amount_weight=ink_amount_weight,
         contour_weight=contour_loss_weight,
         contour_blur_kernel=contour_blur_kernel,
+        continuity_weight=continuity_weight,
+        glyph_class_weight=glyph_class_weight,
         balanced_density_sampling=balanced_density_sampling,
         density_epoch_size=density_epoch_size,
         density_bucket_weights=density_bucket_weights,
@@ -1668,6 +1820,10 @@ def run_training(
             "ink_amount_weight": float(ink_amount_weight),
             "contour_loss_weight": float(contour_loss_weight),
             "contour_blur_kernel": int(contour_blur_kernel),
+            "continuity_weight": float(continuity_weight),
+            "glyph_class_weight": float(glyph_class_weight),
+            "glyph_cap": int(glyph_cap),
+            "allowed_glyphs": config.allowed_glyphs,
             "balanced_density_sampling": bool(balanced_density_sampling),
             "density_epoch_size": density_epoch_size,
             "density_bucket_weights": [float(weight) for weight in density_bucket_weights],

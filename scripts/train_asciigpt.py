@@ -146,6 +146,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="odd box-blur kernel size for the contour loss (default 5)",
     )
     parser.add_argument(
+        "--continuity-weight",
+        type=float,
+        default=0.0,
+        help="weight of the local stroke-continuity loss on neighbouring cells (default 0; off)",
+    )
+    parser.add_argument(
+        "--glyph-class-weight",
+        type=float,
+        default=0.0,
+        help="weight of the glyph ink-weight class loss (default 0; off)",
+    )
+    parser.add_argument(
+        "--glyph-cap",
+        type=int,
+        default=0,
+        help=(
+            "cap decoded output to space plus the top N non-blank glyph types "
+            "from training targets (default 0; no cap)"
+        ),
+    )
+    parser.add_argument(
         "--balanced-density-sampling",
         action="store_true",
         help="sample training rows evenly across ink-density buckets, weighted to sparse buckets",
@@ -340,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
             ink_amount_weight=args.ink_amount_weight,
             contour_loss_weight=args.contour_loss_weight,
             contour_blur_kernel=args.contour_blur_kernel,
+            continuity_weight=args.continuity_weight,
+            glyph_class_weight=args.glyph_class_weight,
+            glyph_cap=args.glyph_cap,
             balanced_density_sampling=args.balanced_density_sampling,
             density_epoch_size=args.density_epoch_size,
             density_bucket_weights=args.density_bucket_weights,
