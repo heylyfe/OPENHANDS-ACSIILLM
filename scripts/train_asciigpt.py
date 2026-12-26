@@ -58,6 +58,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--layers", type=int, default=None, dest="n_layers")
     parser.add_argument("--heads", type=int, default=None, dest="n_heads")
     parser.add_argument("--ff", type=int, default=None, dest="dim_feedforward")
+    parser.add_argument(
+        "--caption-encoder",
+        choices=["legacy", "attentive"],
+        default="legacy",
+        help="legacy mean pool or attentive BiGRU caption encoder",
+    )
+    parser.add_argument(
+        "--pad-token",
+        "--use-pad-token",
+        action="store_true",
+        dest="use_pad_token",
+        help="add a PAD target class for blank cells outside the artwork bounding box",
+    )
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=0.003)
@@ -67,6 +80,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample-count", type=int, default=4)
     parser.add_argument("--sample-temperature", type=float, default=0.9)
     parser.add_argument("--sample-top-k", type=int, default=20)
+    parser.add_argument(
+        "--decode-mode",
+        choices=["sample", "argmax"],
+        default="sample",
+        help="sample = top-k temperature (default 0.9/20); argmax = per-cell argmax",
+    )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="run a tiny synthetic smoke training instead")
@@ -89,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
             "n_heads": args.n_heads,
             "dim_feedforward": args.dim_feedforward,
             "conditioning": args.mode,
+            "caption_encoder": args.caption_encoder,
+            "use_pad_token": args.use_pad_token,
         }
         config = config_for_preset(args.preset, **overrides)
         run_training(
@@ -106,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
             sample_count=args.sample_count,
             sample_temperature=args.sample_temperature,
             sample_top_k=args.sample_top_k,
+            decode_mode=args.decode_mode,
             limit=args.limit,
             overwrite=args.overwrite,
             command=command,

@@ -28,6 +28,11 @@ CHAR_TO_INDEX = {ch: i for i, ch in enumerate(CHARSET)}
 N_CHARS = len(CHARSET)
 BOS_ID = N_CHARS
 TOKEN_EMBED_SIZE = N_CHARS + 1
+# Optional padding class used only when AsciiGPTConfig.use_pad_token is true.
+# Legacy checkpoints keep the original 95-class head and 96-token embedding.
+PAD_ID = N_CHARS
+PAD_BOS_ID = N_CHARS + 1
+PAD_TOKEN_EMBED_SIZE = N_CHARS + 2
 
 # Smaller than the proposed 500M model on purpose: CPU/sandbox friendly.
 PRESETS: dict[str, dict[str, Any]] = {
@@ -70,6 +75,8 @@ class AsciiGPTConfig:
     vocab_size: int = 2
     conditioning: str = "image_caption"  # image_caption | text_style
     style_vocab_size: int = 2
+    caption_encoder: str = "legacy"  # legacy | attentive
+    use_pad_token: bool = False
     preset: str = "tiny"
 
     @property
@@ -156,16 +163,48 @@ def grid_to_text(lines: list[str], *, rstrip: bool = True) -> str:
     return "\n".join(lines)
 
 
-def encode_grid(lines: list[str]) -> list[int]:
+def resample_ascii_to_grid_with_mask(
+    text: str, rows: int, cols: int
+) -> tuple[list[str], list[list[bool]]]:
+    """Resample ASCII to the fixed grid and mark padding cells.
+
+    Padding cells are cells outside the rectangle that contains the artwork's
+    non-space characters. The visible grid is identical to
+    ``resample_ascii_to_grid``; the mask tells the model which blank cells are
+    padding (target PAD class, rendered as a space) instead of real spaces
+    inside the drawing.
+    """
+    lines = resample_ascii_to_grid(text, rows, cols)
+    points = [(y, x) for y, line in enumerate(lines) for x, ch in enumerate(line) if ch != " "]
+    if not points:
+        return lines, [[True] * cols for _ in range(rows)]
+    y0 = min(y for y, _ in points)
+    y1 = max(y for y, _ in points)
+    x0 = min(x for _, x in points)
+    x1 = max(x for _, x in points)
+    mask = [[not (y0 <= y <= y1 and x0 <= x <= x1) for x in range(cols)] for y in range(rows)]
+    return lines, mask
+
+
+def encode_grid(
+    lines: list[str],
+    *,
+    pad_mask: list[list[bool]] | None = None,
+    use_pad_token: bool = False,
+) -> list[int]:
     out: list[int] = []
-    for line in lines:
-        for ch in line:
-            out.append(CHAR_TO_INDEX.get(ch, 0))
+    for y, line in enumerate(lines):
+        for x, ch in enumerate(line):
+            if use_pad_token and pad_mask is not None and pad_mask[y][x]:
+                out.append(PAD_ID)
+            else:
+                out.append(CHAR_TO_INDEX.get(ch, 0))
     return out
 
 
 def decode_grid(indices: torch.Tensor | list[int], rows: int, cols: int) -> list[str]:
     values = indices.tolist() if hasattr(indices, "tolist") else list(indices)
+    # PAD_ID (95) and any invalid index render as a blank space, never as content.
     chars = [CHARSET[int(v)] if 0 <= int(v) < N_CHARS else " " for v in values]
     return ["".join(chars[y * cols : (y + 1) * cols]) for y in range(rows)]
 
@@ -210,6 +249,42 @@ class CaptionEncoder(nn.Module):
         counts = mask.sum(dim=1).clamp(min=1.0)
         pooled = (embedded * mask).sum(dim=1) / counts
         return self.proj(pooled)
+
+
+class AttentiveCaptionEncoder(nn.Module):
+    """BiGRU + attention pooling caption encoder with a boosted caption gain.
+
+    The legacy mean-pool encoder stays the default so old checkpoints still
+    load exactly. New runs can opt in with ``caption_encoder="attentive"``.
+    """
+
+    def __init__(self, vocab_size: int, caption_dim: int, d_model: int, dropout: float = 0.0):
+        super().__init__()
+        self.embedding = nn.Embedding(vocab_size, caption_dim, padding_idx=0)
+        self.gru = nn.GRU(caption_dim, caption_dim, batch_first=True, bidirectional=True)
+        self.attention = nn.Linear(2 * caption_dim, 1)
+        self.proj = nn.Sequential(
+            nn.Linear(4 * caption_dim, d_model),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(d_model, d_model),
+        )
+        # Caption gets more weight in the conditioning prefix than the legacy gain of 1.
+        self.gain = nn.Parameter(torch.tensor(2.0))
+
+    def forward(self, caption_ids: torch.Tensor) -> torch.Tensor:
+        mask = caption_ids != 0
+        embedded = self.embedding(caption_ids)
+        hidden, _ = self.gru(embedded)
+        mask_f = mask.unsqueeze(-1).to(hidden.dtype)
+        counts = mask_f.sum(dim=1).clamp(min=1.0)
+        mean = (hidden * mask_f).sum(dim=1) / counts
+        scores = self.attention(hidden).squeeze(-1).masked_fill(~mask, -1e4)
+        weights = torch.softmax(scores, dim=1) * mask.to(hidden.dtype)
+        weights = weights / weights.sum(dim=1, keepdim=True).clamp(min=1e-6)
+        attended = (hidden * weights.unsqueeze(-1)).sum(dim=1)
+        pooled = torch.cat([attended, mean], dim=-1)
+        return self.proj(pooled) * torch.nn.functional.softplus(self.gain)
 
 
 class CausalBlock(nn.Module):
@@ -269,16 +344,29 @@ class AsciiGPT(nn.Module):
         self.config = config
         if config.d_model % config.n_heads != 0:
             raise ValueError("d_model must be divisible by n_heads")
+        if config.caption_encoder not in ("legacy", "attentive"):
+            raise ValueError(
+                f"unknown caption_encoder {config.caption_encoder!r}; expected 'legacy' or 'attentive'"
+            )
         if config.conditioning == "image_caption":
             self.image_encoder: ImageEncoder | None = ImageEncoder(config.d_model)
             self.style_embedding: nn.Embedding | None = None
         else:
             self.image_encoder = None
             self.style_embedding = nn.Embedding(max(1, int(config.style_vocab_size)), config.d_model)
-        self.caption_encoder = CaptionEncoder(
-            config.vocab_size, config.caption_dim, config.d_model, config.dropout
-        )
-        self.token_embedding = nn.Embedding(TOKEN_EMBED_SIZE, config.d_model)
+        if config.caption_encoder == "attentive":
+            self.caption_encoder: CaptionEncoder | AttentiveCaptionEncoder = AttentiveCaptionEncoder(
+                config.vocab_size, config.caption_dim, config.d_model, config.dropout
+            )
+        else:
+            self.caption_encoder = CaptionEncoder(
+                config.vocab_size, config.caption_dim, config.d_model, config.dropout
+            )
+        output_size = N_CHARS + (1 if config.use_pad_token else 0)
+        self.output_size = output_size
+        self.bos_id = output_size
+        self.pad_id = PAD_ID if config.use_pad_token else None
+        self.token_embedding = nn.Embedding(output_size + 1, config.d_model)
         self.pos_embedding = nn.Embedding(config.n_cells + 2, config.d_model)
         self.blocks = nn.ModuleList(
             [
@@ -287,7 +375,7 @@ class AsciiGPT(nn.Module):
             ]
         )
         self.norm = nn.LayerNorm(config.d_model)
-        self.head = nn.Linear(config.d_model, N_CHARS)
+        self.head = nn.Linear(config.d_model, output_size)
 
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters())
@@ -338,7 +426,7 @@ class AsciiGPT(nn.Module):
         n_cells = self.config.n_cells
         device = caption_ids.device
         positions = self.pos_embedding(torch.arange(n_cells + 2, device=device))
-        bos = torch.full((batch, 1), BOS_ID, dtype=torch.long, device=device)
+        bos = torch.full((batch, 1), self.bos_id, dtype=torch.long, device=device)
         prev = torch.cat([bos, targets[:, :-1]], dim=1)  # BOS, c0 .. c_{n-2}
         token_vec = self.token_embedding(prev) + positions[2 : 2 + n_cells]
         cond0, cond1 = self._condition_tokens(images, caption_ids, style_ids, positions)
@@ -356,11 +444,19 @@ class AsciiGPT(nn.Module):
         caption_ids: torch.Tensor | None = None,
         *,
         style_ids: torch.Tensor | None = None,
-        temperature: float = 0.0,
+        temperature: float | None = None,
         top_k: int | None = None,
         generator: torch.Generator | None = None,
+        decode_mode: str | None = None,
     ) -> torch.Tensor:
-        """Decode with KV cache; greedy when temperature=0, else sample.
+        """Decode with KV cache.
+
+        ``decode_mode="sample"`` (default) uses temperature 0.9 and top-k 20
+        when those arguments are not given, so decoding does not collapse to a
+        constant grid. ``decode_mode="argmax"`` (aliases ``greedy``,
+        ``per_cell_argmax``) picks the top character independently at each
+        cell. Passing ``temperature=0`` with no explicit mode keeps the old
+        greedy call working.
 
         ``images`` and ``style_ids`` are optional only when the matching
         conditioning mode is active: image mode needs ``images``, text/style
@@ -369,11 +465,29 @@ class AsciiGPT(nn.Module):
         self.eval()
         if caption_ids is None:
             raise ValueError("generate needs caption_ids")
+        if decode_mode is None:
+            decode_mode = "argmax" if (temperature is not None and float(temperature) <= 0) else "sample"
+        mode = str(decode_mode).lower()
+        if mode in ("greedy", "argmax", "per_cell_argmax"):
+            mode = "argmax"
+        elif mode in ("sample", "top_k", "topk", "top_k_temperature"):
+            mode = "sample"
+        else:
+            raise ValueError(f"unknown decode_mode {decode_mode!r}; expected 'sample' or 'argmax'")
+        if mode == "sample":
+            sample_temperature = 0.9 if temperature is None else float(temperature)
+            if sample_temperature <= 0:
+                raise ValueError("sample decode needs temperature > 0; use decode_mode='argmax'")
+            sample_top_k = 20 if top_k is None else int(top_k)
+        else:
+            sample_temperature = 0.0
+            sample_top_k = 0
+
         batch = caption_ids.shape[0]
         n_cells = self.config.n_cells
         device = caption_ids.device
         positions = self.pos_embedding(torch.arange(n_cells + 2, device=device))
-        bos = torch.full((batch, 1), BOS_ID, dtype=torch.long, device=device)
+        bos = torch.full((batch, 1), self.bos_id, dtype=torch.long, device=device)
         cond0, cond1 = self._condition_tokens(images, caption_ids, style_ids, positions)
         prefix = torch.cat(
             [
@@ -386,11 +500,11 @@ class AsciiGPT(nn.Module):
         mask = self._causal_mask(3, device)
 
         def choose(logits: torch.Tensor) -> torch.Tensor:
-            if temperature <= 0:
+            if mode == "argmax":
                 return logits.argmax(dim=-1)
-            scaled = logits / max(float(temperature), 1e-5)
-            if top_k is not None and 0 < int(top_k) < scaled.shape[-1]:
-                values, indices = torch.topk(scaled, int(top_k), dim=-1)
+            scaled = logits / max(sample_temperature, 1e-5)
+            if sample_top_k > 0 and sample_top_k < scaled.shape[-1]:
+                values, indices = torch.topk(scaled, sample_top_k, dim=-1)
                 probs = torch.softmax(values, dim=-1)
                 picked = torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
                 return indices.gather(-1, picked.unsqueeze(-1)).squeeze(-1)

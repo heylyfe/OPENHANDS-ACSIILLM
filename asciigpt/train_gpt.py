@@ -20,6 +20,7 @@ from PIL import Image
 from .asciigpt_model import (
     CHAR_TO_INDEX,
     N_CHARS,
+    PAD_ID,
     AsciiGPT,
     AsciiGPTConfig,
     build_caption_vocab,
@@ -29,6 +30,7 @@ from .asciigpt_model import (
     encode_grid,
     grid_to_text,
     resample_ascii_to_grid,
+    resample_ascii_to_grid_with_mask,
 )
 from .imaging import load_image_rgb
 from .utils import ensure_dir, now_iso, write_json
@@ -221,6 +223,7 @@ def encode_dataset(
     caption_max_len: int,
     mode: str = "image_caption",
     style_vocab: dict[str, int] | None = None,
+    use_pad_token: bool = False,
 ) -> EncodedData:
     if mode not in ("image_caption", "text_style"):
         raise ValueError(f"unknown conditioning mode {mode!r}")
@@ -241,8 +244,17 @@ def encode_dataset(
     captions = torch.tensor(
         [encode_caption(record.caption, vocab, caption_max_len) for record in records], dtype=torch.long
     )
-    grid_rows = [resample_ascii_to_grid(record.ascii_output, rows, cols) for record in records]
-    targets = torch.tensor([encode_grid(lines) for lines in grid_rows], dtype=torch.long)
+    if use_pad_token:
+        masked = [resample_ascii_to_grid_with_mask(record.ascii_output, rows, cols) for record in records]
+        grid_rows = [item[0] for item in masked]
+        pad_masks = [item[1] for item in masked]
+        targets = torch.tensor(
+            [encode_grid(lines, pad_mask=mask, use_pad_token=True) for lines, mask in zip(grid_rows, pad_masks)],
+            dtype=torch.long,
+        )
+    else:
+        grid_rows = [resample_ascii_to_grid(record.ascii_output, rows, cols) for record in records]
+        targets = torch.tensor([encode_grid(lines) for lines in grid_rows], dtype=torch.long)
     return EncodedData(
         images=images,
         captions=captions,
@@ -268,17 +280,32 @@ def batch_logits(model: AsciiGPT, data: EncodedData, batch: torch.Tensor) -> tor
     return model(data.images[batch], data.captions[batch], data.targets[batch])
 
 
-def _loss_and_accuracy(logits: torch.Tensor, targets: torch.Tensor) -> tuple[torch.Tensor, float, float]:
-    loss = F.cross_entropy(logits.reshape(-1, N_CHARS), targets.reshape(-1))
+def _loss_and_accuracy(
+    logits: torch.Tensor, targets: torch.Tensor, pad_id: int | None = None
+) -> tuple[torch.Tensor, float, float]:
+    loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1))
     predictions = logits.argmax(dim=-1)
     correct = (predictions == targets)
     char_acc = float(correct.float().mean().item())
     nonspace = targets != 0  # space is index 0 in CHARSET
+    if pad_id is not None:
+        nonspace = nonspace & (targets != pad_id)
     if bool(nonspace.any()):
         ink_acc = float(correct[nonspace].float().mean().item())
     else:
         ink_acc = 0.0
     return loss, char_acc, ink_acc
+
+
+def _pad_accuracy(logits: torch.Tensor, targets: torch.Tensor, pad_id: int | None) -> float | None:
+    """Fraction of target padding cells predicted as PAD (not as content)."""
+    if pad_id is None:
+        return None
+    mask = targets == pad_id
+    if not bool(mask.any()):
+        return None
+    predictions = logits.argmax(dim=-1)
+    return float((predictions[mask] == targets[mask]).float().mean().item())
 
 
 def train_epochs(
@@ -312,7 +339,7 @@ def train_epochs(
             batch = torch.tensor(batch_indices, dtype=torch.long)
             targets = data.targets[batch]
             logits = batch_logits(model, data, batch)
-            loss, char_acc, _ = _loss_and_accuracy(logits, targets)
+            loss, char_acc, _ = _loss_and_accuracy(logits, targets, pad_id=model.pad_id)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -326,6 +353,7 @@ def train_epochs(
         val_loss = float("nan")
         val_acc = float("nan")
         val_ink_acc = float("nan")
+        val_pad_values: list[float] = []
         if val_idx:
             losses: list[float] = []
             accs: list[float] = []
@@ -334,10 +362,15 @@ def train_epochs(
                 for start_i in range(0, len(val_idx), batch_size):
                     batch = torch.tensor(val_idx[start_i : start_i + batch_size], dtype=torch.long)
                     logits = batch_logits(model, data, batch)
-                    loss, char_acc, ink_acc = _loss_and_accuracy(logits, data.targets[batch])
+                    loss, char_acc, ink_acc = _loss_and_accuracy(
+                        logits, data.targets[batch], pad_id=model.pad_id
+                    )
                     losses.append(float(loss.item()))
                     accs.append(char_acc)
                     ink_accs.append(ink_acc)
+                    pad_acc = _pad_accuracy(logits, data.targets[batch], model.pad_id)
+                    if pad_acc is not None:
+                        val_pad_values.append(pad_acc)
             val_loss = float(np.mean(losses))
             val_acc = float(np.mean(accs))
             val_ink_acc = float(np.mean(ink_accs))
@@ -348,6 +381,11 @@ def train_epochs(
             "val_loss": None if math.isnan(val_loss) else round(val_loss, 6),
             "val_char_acc": None if math.isnan(val_acc) else round(val_acc, 4),
             "val_ink_acc": None if math.isnan(val_ink_acc) else round(val_ink_acc, 4),
+            "val_pad_acc": (
+                round(float(np.mean(val_pad_values)), 4)
+                if val_pad_values
+                else None
+            ),
             "steps": len(train_losses),
             "seconds": round(time.time() - epoch_start, 2),
         }
@@ -355,7 +393,8 @@ def train_epochs(
         log(
             f"epoch {epoch:02d}/{epochs} train_loss={entry['train_loss']:.4f} "
             f"val_loss={entry['val_loss']} val_acc={entry['val_char_acc']} "
-            f"val_ink_acc={entry['val_ink_acc']} ({entry['seconds']}s)"
+            f"val_ink_acc={entry['val_ink_acc']} val_pad_acc={entry['val_pad_acc']} "
+            f"({entry['seconds']}s)"
         )
     return {
         "history": history,
@@ -387,6 +426,7 @@ def _write_sample_outputs(
     temperature: float = 0.9,
     top_k: int = 20,
     seed: int = 1337,
+    decode_mode: str = "sample",
 ) -> list[dict[str, Any]]:
     if not sample_indices:
         return []
@@ -402,13 +442,21 @@ def _write_sample_outputs(
             temperature=temperature,
             top_k=top_k,
             generator=generator,
+            decode_mode=decode_mode,
         )
-        greedy = model.generate(None, data.captions[batch], style_ids=data.styles[batch], temperature=0.0)
+        greedy = model.generate(
+            None, data.captions[batch], style_ids=data.styles[batch], decode_mode="argmax"
+        )
     else:
         generated = model.generate(
-            data.images[batch], data.captions[batch], temperature=temperature, top_k=top_k, generator=generator
+            data.images[batch],
+            data.captions[batch],
+            temperature=temperature,
+            top_k=top_k,
+            generator=generator,
+            decode_mode=decode_mode,
         )
-        greedy = model.generate(data.images[batch], data.captions[batch], temperature=0.0)
+        greedy = model.generate(data.images[batch], data.captions[batch], decode_mode="argmax")
     samples: list[dict[str, Any]] = []
     for position, index in enumerate(sample_indices):
         lines = decode_grid(generated[position], rows, cols)
@@ -431,6 +479,7 @@ def _write_sample_outputs(
             "generated": text,
             "target": data.targets_text[index],
             "greedy": greedy_text,
+            "decode_mode": decode_mode,
         }
         if data.style_tags:
             sample["style"] = data.style_tags[index]
@@ -458,13 +507,14 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
         "",
         "## Loss curve",
         "",
-        "| epoch | train_loss | train_char_acc | val_loss | val_char_acc | val_ink_acc | seconds |",
-        "|---|---|---|---|---|---|---|",
+        "| epoch | train_loss | train_char_acc | val_loss | val_char_acc | val_ink_acc | val_pad_acc | seconds |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for entry in report["training"]["history"]:
         lines.append(
             f"| {entry['epoch']} | {entry['train_loss']:.4f} | {entry['train_char_acc']:.3f} | "
-            f"{entry['val_loss']} | {entry['val_char_acc']} | {entry['val_ink_acc']} | {entry['seconds']} |"
+            f"{entry['val_loss']} | {entry['val_char_acc']} | {entry['val_ink_acc']} | "
+            f"{entry.get('val_pad_acc')} | {entry['seconds']} |"
         )
     lines += ["", "## Samples", ""]
     for sample in samples:
@@ -477,7 +527,7 @@ def _markdown_report(report: dict[str, Any], samples: list[dict[str, Any]]) -> s
             sample["target"],
             "```",
             "",
-            "Generated (top-k temperature sample):",
+            "Generated (" + ("per-cell argmax" if sample.get("decode_mode") == "argmax" else "top-k temperature sample") + "):",
             "```text",
             sample["generated"],
             "```",
@@ -509,6 +559,7 @@ def run_training(
     sample_count: int,
     sample_temperature: float,
     sample_top_k: int,
+    decode_mode: str = "sample",
     limit: int | None,
     overwrite: bool,
     command: str,
@@ -551,6 +602,7 @@ def run_training(
         caption_max_len=config.caption_max_len,
         mode=mode,
         style_vocab=style_vocab if mode == "text_style" else None,
+        use_pad_token=config.use_pad_token,
     )
     config.vocab_size = len(data.vocab)
     model = AsciiGPT(config)
@@ -587,6 +639,7 @@ def run_training(
         temperature=sample_temperature,
         top_k=sample_top_k,
         seed=seed,
+        decode_mode=decode_mode,
     )
     ensure_dir(out_path.parent)
     checkpoint = {
@@ -640,11 +693,13 @@ def run_training(
         },
         "training": training,
         "sampling": {
-            "mode": "top_k_temperature",
-            "temperature": sample_temperature,
-            "top_k": sample_top_k,
+            "mode": decode_mode,
+            "temperature": sample_temperature if decode_mode != "argmax" else 0.0,
+            "top_k": sample_top_k if decode_mode != "argmax" else 0,
             "seed": seed,
-            "greedy_also_saved": True,
+            "argmax_also_saved": True,
+            "use_pad_token": config.use_pad_token,
+            "padding_maps_to_space": True,
         },
         "samples": [
             {
