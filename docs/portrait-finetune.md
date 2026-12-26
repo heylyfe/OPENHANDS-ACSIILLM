@@ -177,6 +177,35 @@ background edges that made the released output read as a drawing are gone. That 
 same trade as v4, only smaller — tone up, structure down. It is not the "measurable
 improvement" the rule asks for.
 
+### 4.7 v9: 61 portraits, no-fade teacher, inverse_sqrt loss
+
+The portrait pool grew to 61 sources (49 train / 12 held out). The teacher fade was
+switched off (`--teacher-no-fade`) so background edges stay in the targets, and training
+used the `inverse_sqrt` glyph weighting with batch 1 (batch 2 runs out of memory on this
+2-core, 4 GB container). 200 steps took 1141 s; validation loss peaked at step 100
+(0.55215, glyph accuracy 0.86484). Snapshots were scored on the 12 held-out portraits;
+step 75 had the best visual composite (0.3634, edge F1 0.630, tone +0.340, SSIM 0.401)
+and was benchmarked:
+
+| metric | released | v9 step 75 | delta |
+|---|---:|---:|---:|
+| composite score | 0.3231 | 0.3634 | +0.0402 |
+| tone correlation | 0.1770 | 0.3398 | +0.1628 |
+| SSIM | 0.3620 | 0.4014 | +0.0394 |
+| edge F1 | 0.6475 | 0.6303 | -0.0172 |
+| face IoU | 0.1678 | 0.2519 | +0.0841 |
+| face detection rate | 0.7500 | 0.7500 | 0.0000 |
+| glyph accuracy vs teacher | 0.6826 | 0.6613 | -0.0213 |
+
+Mean delta +0.0402, 95% CI -0.0015 to +0.0900, wins 10/12 (0.8333). That clears the
+composite margin and the win rate, but the confidence interval crosses zero and edge F1
+falls, so v9 is still a fail. The no-fade teacher itself scores composite 0.3657, edge F1
+0.6270, tone 0.3474, SSIM 0.4020 on the same 12 held out; the student sits almost exactly
+on the teacher ceiling. A teacher sweep over `edge_sensitivity`, `edge_sigma`,
+`min_edge_px`, `min_stroke_match` and `tone_weight` moved the teacher's edge F1 only from
+0.6270 to 0.6312, still below the released 0.6475. v10 therefore adds an edge-cell loss
+weighting (`inverse_sqrt_edge`) that up-weights contour cells of the teacher grid.
+
 ## 5. What went wrong first
 
 - **Validation leakage.** v1 built its train and validation caches from one file,

@@ -13,7 +13,7 @@ The 500M ASCII-GPT model is not being trained yet. This repository now builds th
 
 | Category | Generation source | Converter |
 |---|---|---|
-| Faces and portraits | Fine-tuned AsciiNet | `asciinet_face_finetuned` |
+| Faces and portraits | Released AsciiNet (portrait profile) | `asciinet_face` |
 | General objects | Original AsciiNet | `asciinet_general` |
 | Detailed shading | Grainrad | `grainrad` (internal reproduction, or the real tool) |
 | Line art | Existing human-created artwork | `lineart_human` |
@@ -47,6 +47,8 @@ Start with [docs/dataset-pipeline.md](docs/dataset-pipeline.md). The portrait ex
 | 006 | [Mistral 7B ASCII adapter](https://huggingface.co/wendlerc/asciiart-mistral-7b-v2-qlora-64-16-padtok) | Planned | Test direct text-to-ASCII generation before training Fast. The author reports 10,000 training examples. Check the base model, licensing and link to [Pickapic ASCII](https://huggingface.co/datasets/wendlerc/pickapic-ascii-art-small). Compare portrait, object and scene quality and latency on the same prompts as Fast. |
 | 007 | [Captioned dataset pipeline](docs/dataset-pipeline.md) | Complete | Four specialised converters, curated captions, per-category QC and export. 30 captioned rows: 21 face, 3 object, 3 shading, 3 line art. Thresholds had to be split per category; one global cut-off rejected every AsciiNet portrait. |
 | 008 | [Portrait fine-tune](docs/portrait-finetune.md) | Complete (rejected) | Three strategies, 43 curated portraits, nine held out. Best run (v5) reached +0.0205 composite, 6/9 wins, but the CI crossed zero and edge F1 fell 0.045. The eye agrees with the CI: tone up, structure down. Release stays the face converter; bulk face generation stays gated. |
+| 009 | Captioned dataset growth | Complete | Source pool grown to 258 manifest rows and 213 accepted rows, all with hand-written captions: 34 face, 35 general_object, 74 detailed_shading, 70 line_art (67 from the pinned SVE revision, CC BY-NC 4.0 research_only, plus 3 project drawings). |
+| 010 | [Portrait fine-tune v9](docs/portrait-finetune.md) | Complete (rejected) | 61 portraits (49 train / 12 held out), no-fade teacher, `inverse_sqrt` loss. Best snapshot step 75: composite +0.0402, wins 10/12, but 95% CI -0.0015 to +0.0900 and edge F1 -0.0172. Student matches the teacher ceiling; v10 tries edge-cell loss weighting. |
 
 ## Adding a run
 

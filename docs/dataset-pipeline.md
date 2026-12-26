@@ -254,7 +254,7 @@ python -m asciigpt benchmark --cols 128
 - **BLIP captions are weak.** They describe the dominant subject in a short phrase, not composition or lighting. Rows captioned by BLIP are flagged for review and are not treated as curated data.
 - **Composite scores are heuristic.** Face IoU uses the brightest ASCII region as a proxy for the face, which fails on dark portraits and on subjects with bright clothing. Use them to sort the review queue.
 - **Licences are recorded, not enforced.** `research_only` rows (SVE, CC BY-NC) must not be redistributed. `export` keeps the licence on every row and lists them in the dataset card.
-- **The fine-tuning set is small and the held-out set smaller.** 43 curated portraits, 34 for training, 9 held out. Nine images cannot resolve a +0.02 composite delta: the bootstrap CI for the best run was ±0.027 around a +0.0205 mean. More held-out portraits are the cheapest way to make the acceptance test conclusive.
+- **The fine-tuning set is small and the held-out set smaller.** The v9/v10 split has 61 curated portraits, 49 for training and 12 held out. Twelve images still leave the bootstrap CI for a +0.04 composite delta touching zero; more held-out portraits are the cheapest way to make the acceptance test conclusive.
 - **The teacher is the released model.** The portrait fine-tune learns to imitate a background-faded AsciiNet render, so it cannot exceed what that teacher can express; it only learns to spend glyphs on the face instead of the background.
 - **Released AsciiNet is weak at tone.** On the four object sources its tone correlation with the photo ranged from -0.16 to 0.40 and two of four failed the quality gate. That is why shading goes to Grainrad and objects are the smallest category.
 - **Validation must not share a cache with training.** An earlier fine-tune run reused one teacher cache for both splits, so the reported validation accuracy was measured on training images. Caches are now per split and the run refuses to start if the two id sets overlap.
@@ -297,8 +297,7 @@ Practical notes:
   fine at small scale; the category is a config line away from switching.
 - **Watch the rejection reasons, not just the count.** A jump in `tone_mismatch` usually
   means a crop change; a jump in `duplicate` means the source pool is too narrow.
-- **Keep the held-out portraits out.** `data/state/held_out.json` lists the nine portraits
-  used for the fine-tune benchmark; dataset rows must not come from them.
+- **Keep the held-out portraits out.** The fine-tune report at `data/reports/training/asciinet_face_finetuned.json` lists `val_items`, the held-out split used for the benchmark; dataset rows should not come from them.
 
 ## 10. Extending the pipeline
 
