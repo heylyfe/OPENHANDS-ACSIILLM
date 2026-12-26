@@ -43,6 +43,9 @@ def _upstream(repo_root: Path):
         )
     if str(repo) not in sys.path:
         sys.path.insert(0, str(repo))
+    from . import ensure_glyph_font
+
+    ensure_glyph_font(repo_root)
     import asciiart.core as core
     import asciiart.model as model_mod
     import asciiart.neural as neural

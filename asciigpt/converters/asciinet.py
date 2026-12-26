@@ -76,6 +76,9 @@ class AsciiNetConverter(Converter):
             raise RuntimeError(f"{self.name}: {reason}")
         if str(self.repo_path) not in sys.path:
             sys.path.insert(0, str(self.repo_path))
+        from ..asciinet import ensure_glyph_font
+
+        ensure_glyph_font(self.repo_root)
         from asciiart.neural import NeuralConverter  # type: ignore
 
         self._converter = NeuralConverter(ckpt=self.checkpoint, device=self.device)

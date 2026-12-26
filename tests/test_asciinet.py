@@ -24,6 +24,52 @@ def test_pool_text_solid_block_stays_solid():
     assert float(grid.min()) > 0.8
 
 
+def test_glyph_font_falls_back_to_setup_cached_font(tmp_path, monkeypatch):
+    """Bare Linux containers have no system fonts; use the cached DejaVu copy."""
+    import sys
+    import types
+
+    from asciigpt.asciinet import ensure_glyph_font
+
+    fake_glyphs = types.ModuleType("asciiart.glyphs")
+
+    def missing_font() -> str:
+        raise FileNotFoundError("No monospace font found; pass font_path explicitly.")
+
+    fake_glyphs.find_font = missing_font
+    fake_pkg = types.ModuleType("asciiart")
+    fake_pkg.glyphs = fake_glyphs
+    monkeypatch.setitem(sys.modules, "asciiart", fake_pkg)
+    monkeypatch.setitem(sys.modules, "asciiart.glyphs", fake_glyphs)
+    cached = tmp_path / ".cache" / "fonts" / "DejaVuSansMono.ttf"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"font")
+    assert ensure_glyph_font(tmp_path) == str(cached)
+    assert fake_glyphs.find_font() == str(cached)
+
+
+def test_glyph_font_missing_everywhere_explains_fix(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    import pytest
+
+    from asciigpt.asciinet import ensure_glyph_font
+
+    fake_glyphs = types.ModuleType("asciiart.glyphs")
+
+    def missing_font() -> str:
+        raise FileNotFoundError("No monospace font found")
+
+    fake_glyphs.find_font = missing_font
+    fake_pkg = types.ModuleType("asciiart")
+    fake_pkg.glyphs = fake_glyphs
+    monkeypatch.setitem(sys.modules, "asciiart", fake_pkg)
+    monkeypatch.setitem(sys.modules, "asciiart.glyphs", fake_glyphs)
+    with pytest.raises(FileNotFoundError, match="setup_asciinet.sh"):
+        ensure_glyph_font(tmp_path)
+
+
 def test_teacher_mode_overrides_reach_the_cache_fingerprint(tmp_path):
     from asciigpt.asciinet.finetune import cache_paths
 
