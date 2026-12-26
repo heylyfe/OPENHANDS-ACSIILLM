@@ -79,12 +79,28 @@ def select_test_items(config, *, test_fraction: float = 0.3, seed: int = 1337, i
     return chosen
 
 
+def finetune_run_teacher(config) -> dict[str, Any]:
+    """Teacher options actually used by the latest fine-tune run.
+
+    A run may override the configured teacher (for example --teacher-no-fade).
+    Its report records the options, and scoring it against the configured
+    teacher instead would compare the student with the wrong targets.
+    """
+    report = config.path("paths.reports") / "training" / "asciinet_face_finetuned.json"
+    if report.exists():
+        payload = json.loads(report.read_text())
+        teacher = payload.get("teacher")
+        if isinstance(teacher, dict) and teacher:
+            return dict(teacher)
+    return dict(config.section("asciinet_finetune").get("teacher", {}))
+
+
 def _teacher_scores(config, items: list[SourceItem], cols: int, base, finetuned) -> dict[str, Any]:
     """Score both checkpoints against the portrait teacher on the held-out set."""
     try:
         from ..asciinet.finetune import build_cache, score_checkpoint
 
-        teacher = config.section("asciinet_finetune").get("teacher", {})
+        teacher = finetune_run_teacher(config)
         meta = build_cache(
             items,
             config,

@@ -114,6 +114,28 @@ def test_teacher_pipeline_options_pass_through():
     assert defaults["min_stroke_match"] == 0.45
 
 
+def test_benchmark_teacher_options_follow_the_latest_run(tmp_path):
+    import json
+    from asciigpt.pipeline.benchmark import finetune_run_teacher
+
+    class Config:
+        def path(self, name):
+            assert name == "paths.reports"
+            return tmp_path
+
+        def section(self, name):
+            assert name == "asciinet_finetune"
+            return {"teacher": {"fade_background": True}}
+
+    assert finetune_run_teacher(Config())["fade_background"] is True
+    report_dir = tmp_path / "training"
+    report_dir.mkdir()
+    (report_dir / "asciinet_face_finetuned.json").write_text(
+        json.dumps({"teacher": {"fade_background": False, "local_contrast": 0.6}})
+    )
+    assert finetune_run_teacher(Config())["fade_background"] is False
+
+
 def test_edge_brightness_loss_is_zero_for_identical_and_grows_with_mismatch():
     import torch
     from asciigpt.asciinet.finetune import edge_brightness_loss
