@@ -94,6 +94,15 @@ def test_validate_uses_latest_regenerated_candidate(pipeline_config):
     assert row["caption"].startswith("A regenerated caption")
 
 
+def test_requirements_cap_opencv_below_five():
+    """OpenCV 5 wheels lack the Haar cascade XML files FaceDetector needs."""
+    from pathlib import Path
+
+    requirements = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text()
+    line = next(l for l in requirements.splitlines() if l.startswith("opencv-python-headless"))
+    assert "<5" in line
+
+
 def test_export_drops_malformed_rows(pipeline_config, tmp_path):
     accepted = tmp_path / "accepted.jsonl"
     accepted.write_text(

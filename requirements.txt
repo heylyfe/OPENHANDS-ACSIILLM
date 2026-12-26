@@ -2,7 +2,7 @@
 numpy>=1.26
 pillow>=10.0
 pyyaml>=6.0
-opencv-python-headless>=4.9
+opencv-python-headless>=4.9,<5  # OpenCV 5 wheels ship without the Haar cascade XML files
 scikit-image>=0.23
 tqdm>=4.66
 # AsciiNet inference and portrait fine-tuning (CPU wheels are enough)
