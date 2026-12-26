@@ -16,12 +16,16 @@ from typing import Any, Iterable
 from .utils import now_iso, write_json
 
 
-def held_out_path(config) -> Path:
-    return config.path("paths.state") / "held_out.json"
+PORTRAIT_SPLIT_FILENAME = "held_out.json"
+LINEART_SPLIT_FILENAME = "held_out_lineart.json"
 
 
-def load_held_out_ids(config) -> list[str]:
-    path = held_out_path(config)
+def held_out_path(config, filename: str = PORTRAIT_SPLIT_FILENAME) -> Path:
+    return config.path("paths.state") / filename
+
+
+def load_held_out_ids(config, filename: str = PORTRAIT_SPLIT_FILENAME) -> list[str]:
+    path = held_out_path(config, filename)
     if not path.exists():
         return []
     payload = json.loads(path.read_text())
@@ -35,17 +39,19 @@ def write_held_out(
     *,
     seed: int = 1337,
     note: str = "",
+    category: str = "face",
+    filename: str = PORTRAIT_SPLIT_FILENAME,
 ) -> dict[str, Any]:
     ordered = sorted(str(item_id) for item_id in ids)
     payload = {
-        "category": "face",
+        "category": str(category),
         "ids": ordered,
         "count": len(ordered),
         "seed": int(seed),
         "created_at": now_iso(),
         "note": note,
     }
-    write_json(held_out_path(config), payload)
+    write_json(held_out_path(config, filename), payload)
     return payload
 
 

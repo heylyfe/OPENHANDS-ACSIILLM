@@ -51,6 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report-dir", default=str(ROOT / "data/reports/asciigpt/tiny"))
     parser.add_argument("--mode", choices=["image_caption", "text_style"], default="image_caption")
     parser.add_argument("--categories", default="", help="comma-separated category filter (text_style mode)")
+    parser.add_argument(
+        "--split-file",
+        default=None,
+        help="recorded held-out split JSON (text_style mode); overlap is refused",
+    )
     parser.add_argument("--preset", choices=["tiny", "small"], default="tiny")
     parser.add_argument("--grid-cols", type=int, default=None)
     parser.add_argument("--grid-rows", type=int, default=None)
@@ -133,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             command=command,
             mode=args.mode,
             categories=[part.strip() for part in args.categories.split(",") if part.strip()] or None,
+            split_file=args.split_file,
         )
     except (FileExistsError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

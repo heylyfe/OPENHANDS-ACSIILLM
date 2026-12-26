@@ -207,6 +207,44 @@ def split_sample_indices(
     return train_idx, val_idx
 
 
+def load_recorded_split(path: str | Path) -> list[str]:
+    """Read ids from a recorded split JSON file (dict with ids, or a list)."""
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    ids = payload.get("ids", []) if isinstance(payload, dict) else payload
+    return [str(item_id) for item_id in (ids or [])]
+
+
+def split_by_recorded_ids(
+    records: list[SampleRecord], split_ids: list[str]
+) -> tuple[list[int], list[int]]:
+    """Use a recorded held-out id list; refuse missing ids and source overlap."""
+    wanted = {str(item_id) for item_id in split_ids}
+    if not wanted:
+        raise ValueError("recorded split file has no ids")
+    known_ids = {record.id for record in records}
+    known_keys = {record.source_key for record in records}
+    missing = sorted(item_id for item_id in wanted if item_id not in known_ids and item_id not in known_keys)
+    if missing:
+        raise ValueError(
+            "recorded split references ids missing from the dataset: " + ", ".join(missing[:5])
+        )
+    val_idx = sorted(
+        index
+        for index, record in enumerate(records)
+        if record.id in wanted or record.source_key in wanted
+    )
+    train_idx = [index for index in range(len(records)) if index not in set(val_idx)]
+    held_keys = {records[index].source_key for index in val_idx}
+    leaked = sorted(records[index].id for index in train_idx if records[index].source_key in held_keys)
+    if leaked:
+        raise ValueError(
+            "recorded split overlaps source keys between train and held-out: " + ", ".join(leaked[:5])
+        )
+    if not train_idx:
+        raise ValueError("recorded split leaves no training rows")
+    return train_idx, val_idx
+
+
 def _prepare_image(path: str, cols: int, rows: int) -> torch.Tensor:
     rgb = load_image_rgb(path)
     image = Image.fromarray(rgb).convert("RGB").resize((cols, rows), Image.Resampling.BILINEAR)
@@ -565,6 +603,7 @@ def run_training(
     command: str,
     mode: str = "image_caption",
     categories: list[str] | None = None,
+    split_file: str | Path | None = None,
     log: Any = print,
 ) -> dict[str, Any]:
     if mode not in ("image_caption", "text_style"):
@@ -586,7 +625,19 @@ def run_training(
         raise RuntimeError(
             f"need at least 2 {need} to train, found {len(records)}; excluded={excluded}"
         )
-    train_idx, val_idx = split_sample_indices(records, val_fraction=val_fraction, seed=seed)
+    split_source = "deterministic_seed"
+    split_path: Path | None = None
+    if split_file:
+        if mode != "text_style":
+            raise ValueError("split_file is only supported for text_style mode")
+        split_path = Path(split_file)
+        if not split_path.is_absolute():
+            split_path = Path(repo_root) / split_path
+        split_ids = load_recorded_split(split_path)
+        train_idx, val_idx = split_by_recorded_ids(records, split_ids)
+        split_source = "recorded_split_file"
+    else:
+        train_idx, val_idx = split_sample_indices(records, val_fraction=val_fraction, seed=seed)
     style_vocab: dict[str, int] = {}
     if mode == "text_style":
         style_vocab = build_style_vocab(
@@ -668,6 +719,8 @@ def run_training(
         "dataset": str(dataset),
         "mode": mode,
         "categories_filter": categories,
+        "split_source": split_source,
+        "split_file": str(split_path) if split_path is not None else None,
         "style_vocab": data.style_vocab if mode == "text_style" else {},
         "style_counts": (
             {tag: data.style_tags.count(tag) for tag in sorted(set(data.style_tags))}
