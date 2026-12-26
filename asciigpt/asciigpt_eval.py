@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from .asciigpt_model import AsciiGPT, decode_grid, encode_caption, grid_to_text, resample_ascii_to_grid
-from .train_gpt import _prepare_image
+from .train_gpt import _prepare_image, style_for_category
 
 
 def grid_metrics(generated_lines: list[str], target_lines: list[str]) -> dict[str, float]:
@@ -84,8 +84,8 @@ def evaluate_model_on_rows(
     """Generate ASCII grids for rows and score them against target_text.
 
     Each row needs ``id``, ``caption`` and ``target_text`` (raw ASCII artwork);
-    image+caption rows also need ``image_path``. text/style rows use a
-    ``style`` tag (default ``line_art``) with ``style_vocab``.
+    image+caption rows also need ``image_path``. Rows can carry a ``style`` tag
+    (default: derived from ``category``, else ``line_art``) with ``style_vocab``.
     """
     model.eval()
     config = model.config
@@ -113,12 +113,11 @@ def evaluate_model_on_rows(
                 for row in rows
             ]
         )
-    else:
+    if getattr(model, "style_embedding", None) is not None:
         style_map = style_vocab or config_style_vocab_from_rows(rows)
-        default_style = next(iter(style_map), "line_art")
         style_ids = []
         for row in rows:
-            tag = str(row.get("style") or default_style)
+            tag = row_style(row)
             if tag not in style_map:
                 raise ValueError(f"style tag {tag!r} missing from style_vocab")
             style_ids.append(style_map[tag])
@@ -129,11 +128,13 @@ def evaluate_model_on_rows(
     for start in range(0, len(rows), max(1, batch_size)):
         batch_rows = rows[start : start + batch_size]
         batch_indices = list(range(start, start + len(batch_rows)))
+        style_batch = styles[batch_indices] if styles is not None else None
         if config.conditioning == "image_caption":
             assert images is not None
             generated = model.generate(
                 images[batch_indices],
                 captions[batch_indices],
+                style_ids=style_batch,
                 temperature=temperature,
                 top_k=top_k,
                 generator=generator,
@@ -141,11 +142,11 @@ def evaluate_model_on_rows(
                 confidence_threshold=confidence_threshold,
             )
         else:
-            assert styles is not None
+            assert style_batch is not None
             generated = model.generate(
                 None,
                 captions[batch_indices],
-                style_ids=styles[batch_indices],
+                style_ids=style_batch,
                 temperature=temperature,
                 top_k=top_k,
                 generator=generator,
@@ -190,6 +191,16 @@ def row_crop_box(row: dict[str, Any]) -> tuple[int, int, int, int] | None:
     return None
 
 
+def row_style(row: dict[str, Any]) -> str:
+    explicit = row.get("style")
+    if explicit:
+        return str(explicit)
+    category = row.get("category")
+    if category:
+        return style_for_category(str(category))
+    return "line_art"
+
+
 def config_style_vocab_from_rows(rows: list[dict[str, Any]]) -> dict[str, int]:
-    tags = sorted({str(row.get("style") or "line_art") for row in rows})
+    tags = sorted({row_style(row) for row in rows})
     return {tag: index for index, tag in enumerate(tags)}

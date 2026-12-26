@@ -553,11 +553,11 @@ class AsciiGPT(nn.Module):
                 config.grid_rows,
                 config.grid_cols,
             )
-            self.style_embedding = None
-        else:
-            self.style_embedding = nn.Embedding(
-                max(1, int(config.style_vocab_size)), config.d_model
-            )
+        # Both masked modes can condition on a style tag. In image mode the
+        # style separates converter styles (portrait/object/shading).
+        self.style_embedding = nn.Embedding(
+            max(1, int(config.style_vocab_size)), config.d_model
+        )
         self.cell_query = nn.Parameter(torch.zeros(config.d_model))
         nn.init.normal_(self.cell_query, std=0.02)
         self.row_embedding = nn.Embedding(config.grid_rows, config.d_model)
@@ -654,16 +654,17 @@ class AsciiGPT(nn.Module):
         if self.config.conditioning == "text_style":
             if style_ids is None:
                 raise ValueError("text_style conditioning needs style_ids")
-            if self.style_embedding is None:
-                raise RuntimeError("text_style model has no style embedding")
-            style_vec = self.style_embedding(style_ids.to(device)) + segments[1]
-            pieces.append(style_vec.unsqueeze(1))
-            allowed.append(torch.ones(batch, n_cells, 1, dtype=torch.bool, device=device))
         else:
             if images is None:
                 raise ValueError("image_caption conditioning needs images")
             if self.patch_encoder is None:
                 raise RuntimeError("image_caption model has no patch encoder")
+        if self.style_embedding is not None and style_ids is not None:
+            style_vec = self.style_embedding(style_ids.to(device)) + segments[1]
+            pieces.append(style_vec.unsqueeze(1))
+            allowed.append(torch.ones(batch, n_cells, 1, dtype=torch.bool, device=device))
+        if self.config.conditioning == "image_caption":
+            assert self.patch_encoder is not None
             patch_tokens = self.patch_encoder(images) + segments[2]
             pieces.append(patch_tokens)
             local = self.local_patch_mask.to(device).unsqueeze(0).expand(batch, -1, -1)

@@ -69,7 +69,7 @@ def test_text_style_model_forward_backward_and_generate():
     assert int(sampled.min()) >= 0 and int(sampled.max()) < N_CHARS
 
 
-def test_image_mode_still_requires_images_and_ignores_styles():
+def test_image_mode_still_requires_images_and_uses_style_tag():
     torch.manual_seed(0)
     config = small_config(conditioning="image_caption")
     model = AsciiGPT(config)
@@ -77,8 +77,8 @@ def test_image_mode_still_requires_images_and_ignores_styles():
     assert config.decoder == "masked_cell"
     assert model.image_encoder is None
     assert model.patch_encoder is not None
-    assert model.style_embedding is None
-    assert "style_embedding.weight" not in model.state_dict()
+    assert model.style_embedding is not None
+    assert "style_embedding.weight" in model.state_dict()
     captions = torch.randint(1, 16, (2, config.caption_max_len))
     targets = torch.randint(0, N_CHARS, (2, config.n_cells))
     with pytest.raises(ValueError, match="images"):
@@ -88,6 +88,10 @@ def test_image_mode_still_requires_images_and_ignores_styles():
     assert logits.shape == (2, config.n_cells, N_CHARS)
     generated = model.generate(images, captions, temperature=0.0)
     assert generated.shape == (2, config.n_cells)
+    styled = model.generate(
+        images, captions, style_ids=torch.tensor([0, 1]), decode_mode="argmax"
+    )
+    assert styled.shape == (2, config.n_cells)
 
 
 def test_unknown_conditioning_mode_is_rejected():

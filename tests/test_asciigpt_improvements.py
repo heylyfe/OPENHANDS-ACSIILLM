@@ -180,7 +180,9 @@ def test_improved_image_training_smoke(tmp_path):
     saved = torch.load(out, map_location="cpu", weights_only=False)
     assert saved["model_state"]["head.weight"].shape[0] == N_CHARS + 1
     assert "caption_encoder.gru.weight_ih_l0" in saved["model_state"]
-    assert not any(key.startswith("style_embedding.") for key in saved["model_state"])
+    assert "patch_encoder.embed.weight" in saved["model_state"]
+    assert "style_embedding.weight" in saved["model_state"]
+    assert not any(key.startswith("image_encoder.") for key in saved["model_state"])
     assert report["samples"]
     for sample in report["samples"]:
         for key in ("generated_path", "target_path", "greedy_path"):

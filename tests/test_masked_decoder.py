@@ -77,6 +77,19 @@ def test_masked_image_model_uses_local_patch_cross_attention():
         allowed[:, :, 6:],
         model.local_patch_mask.unsqueeze(0).expand(2, -1, -1),
     )
+    styled_memory, styled_allowed = model._masked_memory_and_mask(
+        images, captions, torch.tensor([0, 1])
+    )
+    assert styled_memory.shape == (2, 6 + 1 + model.patch_encoder.n_patches, config.d_model)
+    assert styled_allowed.shape == styled_memory.shape[:1] + (config.n_cells, styled_memory.shape[1])
+    assert bool(styled_allowed[:, :, 6].all())  # style token is visible to every cell
+    assert torch.equal(
+        styled_allowed[:, :, 7:],
+        model.local_patch_mask.unsqueeze(0).expand(2, -1, -1),
+    )
+    styled_logits = model(images, captions, targets_a, style_ids=torch.tensor([0, 1]))
+    plain_logits = model(images, captions, targets_a, style_ids=torch.tensor([1, 0]))
+    assert not torch.allclose(styled_logits, plain_logits)
 
     mask = model.local_patch_mask
     assert mask.shape == (config.n_cells, model.patch_encoder.n_patches)

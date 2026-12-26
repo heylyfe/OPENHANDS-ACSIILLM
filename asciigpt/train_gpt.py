@@ -312,16 +312,13 @@ def encode_dataset(
     vocab = build_caption_vocab([records[i].caption for i in train_idx] or [r.caption for r in records])
     images: torch.Tensor | None = None
     styles: torch.Tensor | None = None
-    style_tags: list[str] = []
-    style_map: dict[str, int] = {}
-    if mode == "text_style":
-        style_tags = [record_style(record) for record in records]
-        style_map = dict(style_vocab) if style_vocab is not None else build_style_vocab(style_tags)
-        missing = sorted({tag for tag in style_tags if tag not in style_map})
-        if missing:
-            raise ValueError(f"style tags missing from style_vocab: {missing[:5]}")
-        styles = torch.tensor([style_map[tag] for tag in style_tags], dtype=torch.long)
-    else:
+    style_tags = [record_style(record) for record in records]
+    style_map = dict(style_vocab) if style_vocab is not None else build_style_vocab(style_tags)
+    missing = sorted({tag for tag in style_tags if tag not in style_map})
+    if missing:
+        raise ValueError(f"style tags missing from style_vocab: {missing[:5]}")
+    styles = torch.tensor([style_map[tag] for tag in style_tags], dtype=torch.long)
+    if mode == "image_caption":
         images = torch.stack(
             [
                 _prepare_image(
@@ -366,11 +363,14 @@ def encode_dataset(
 
 def batch_logits(model: AsciiGPT, data: EncodedData, batch: torch.Tensor) -> torch.Tensor:
     """Run one batch through the conditioning mode the model was built for."""
+    style_ids = None
+    if data.styles is not None and getattr(model, "style_embedding", None) is not None:
+        style_ids = data.styles[batch]
     if model.config.conditioning == "text_style":
-        if data.styles is None:
+        if style_ids is None:
             raise RuntimeError("text_style model needs data.styles")
-        return model(None, data.captions[batch], data.targets[batch], style_ids=data.styles[batch])
-    return model(data.images[batch], data.captions[batch], data.targets[batch])
+        return model(None, data.captions[batch], data.targets[batch], style_ids=style_ids)
+    return model(data.images[batch], data.captions[batch], data.targets[batch], style_ids=style_ids)
 
 
 def _loss_and_accuracy(
@@ -601,13 +601,16 @@ def _write_sample_outputs(
         return []
     batch = torch.tensor(sample_indices, dtype=torch.long)
     generator = torch.Generator().manual_seed(seed)
+    style_batch = data.styles[batch] if data.styles is not None else None
+    uses_style = style_batch is not None and getattr(model, "style_embedding", None) is not None
+    style_arg = style_batch if uses_style else None
     if model.config.conditioning == "text_style":
-        if data.styles is None:
+        if style_batch is None:
             raise RuntimeError("text_style model needs data.styles")
         generated = model.generate(
             None,
             data.captions[batch],
-            style_ids=data.styles[batch],
+            style_ids=style_arg,
             temperature=temperature,
             top_k=top_k,
             generator=generator,
@@ -615,19 +618,22 @@ def _write_sample_outputs(
             confidence_threshold=confidence_threshold,
         )
         greedy = model.generate(
-            None, data.captions[batch], style_ids=data.styles[batch], decode_mode="argmax"
+            None, data.captions[batch], style_ids=style_arg, decode_mode="argmax"
         )
     else:
         generated = model.generate(
             data.images[batch],
             data.captions[batch],
+            style_ids=style_arg,
             temperature=temperature,
             top_k=top_k,
             generator=generator,
             decode_mode=decode_mode,
             confidence_threshold=confidence_threshold,
         )
-        greedy = model.generate(data.images[batch], data.captions[batch], decode_mode="argmax")
+        greedy = model.generate(
+            data.images[batch], data.captions[batch], style_ids=style_arg, decode_mode="argmax"
+        )
     samples: list[dict[str, Any]] = []
     for position, index in enumerate(sample_indices):
         lines = decode_grid(generated[position], rows, cols)
@@ -832,12 +838,8 @@ def run_training(
         split_source = "recorded_split_file"
     else:
         train_idx, val_idx = split_sample_indices(records, val_fraction=val_fraction, seed=seed)
-    style_vocab: dict[str, int] = {}
-    if mode == "text_style":
-        style_vocab = build_style_vocab(
-            [record_style(records[i]) for i in train_idx] or [record_style(record) for record in records]
-        )
-        config.style_vocab_size = len(style_vocab)
+    style_vocab = build_style_vocab([record_style(record) for record in records])
+    config.style_vocab_size = len(style_vocab)
     config.conditioning = mode
     data = encode_dataset(
         records,
@@ -846,7 +848,7 @@ def run_training(
         rows=config.grid_rows,
         caption_max_len=config.caption_max_len,
         mode=mode,
-        style_vocab=style_vocab if mode == "text_style" else None,
+        style_vocab=style_vocab,
         use_pad_token=config.use_pad_token,
         image_preprocessing=config.image_preprocessing,
     )
@@ -856,8 +858,8 @@ def run_training(
         f"training ASCII-GPT {config.preset} [{mode}]: {model.parameter_count():,} params, "
         f"{len(records)} {'text/style' if mode == 'text_style' else 'image+caption'} rows "
         f"({len(train_idx)} train / {len(val_idx)} val), "
-        f"grid {config.grid_cols}x{config.grid_rows}, vocab {len(data.vocab)}"
-        + (f", styles {data.style_vocab}" if mode == "text_style" else "")
+        f"grid {config.grid_cols}x{config.grid_rows}, vocab {len(data.vocab)}, "
+        f"styles {data.style_vocab}"
     )
     snapshot_paths: list[str] = []
     snapshot_callback: Any = None
@@ -878,7 +880,7 @@ def run_training(
                 **payload,
                 "config": config.to_dict(),
                 "vocab": data.vocab,
-                "style_vocab": data.style_vocab if mode == "text_style" else {},
+                "style_vocab": data.style_vocab,
                 "command": command,
                 "created_at": now_iso(),
             }
@@ -925,8 +927,12 @@ def run_training(
             )
         if resume_payload.get("vocab") != data.vocab:
             raise ValueError("resume checkpoint vocabulary does not match dataset/split")
-        current_style_vocab = data.style_vocab if mode == "text_style" else {}
-        if resume_payload.get("style_vocab", {}) != current_style_vocab:
+        legacy_image_causal = (
+            saved_config.get("decoder", "causal") == "causal"
+            and saved_config.get("conditioning") == "image_caption"
+        )
+        # Old causal image snapshots had no style token and saved an empty map.
+        if not legacy_image_causal and resume_payload.get("style_vocab", {}) != data.style_vocab:
             raise ValueError("resume checkpoint style vocabulary does not match dataset/split")
         model.load_state_dict(resume_payload["model_state"], strict=True)
         start_epoch = int(resume_payload.get("epoch", 0)) + 1
@@ -1001,7 +1007,7 @@ def run_training(
         "model_state": model.state_dict(),
         "config": config.to_dict(),
         "vocab": data.vocab,
-        "style_vocab": data.style_vocab if mode == "text_style" else {},
+        "style_vocab": data.style_vocab,
         "epochs": epochs,
         "selected_epoch": training.get("best_epoch"),
         "selection_metric": training.get("selected_metric"),
@@ -1036,7 +1042,7 @@ def run_training(
         "held_out_file": str(held_out_path) if held_out_path is not None else None,
         "held_out_dropped": len(held_out_dropped),
         "held_out_dropped_ids": held_out_dropped,
-        "style_vocab": data.style_vocab if mode == "text_style" else {},
+        "style_vocab": data.style_vocab,
         "style_counts": (
             {tag: data.style_tags.count(tag) for tag in sorted(set(data.style_tags))}
             if data.style_tags
