@@ -54,6 +54,57 @@ def _upstream(repo_root: Path):
     return core, model_mod, neural, pipeline
 
 
+def edge_cell_weights(
+    ids: np.ndarray, charset: str, *, boost: float = 2.0, quantile: float = 0.75
+) -> np.ndarray:
+    """Per-cell loss weights that emphasise contour cells of the teacher grid.
+
+    Edge F1 compares Sobel edges of the rendered ASCII density grid with the
+    source image edges, so the cells on density contours carry the structural
+    signal. We up-weight them (and normalise to mean 1) instead of training on
+    a flat cross-entropy that is dominated by smooth fill cells.
+    """
+    from ..ascii_art import char_density
+
+    levels = np.array([char_density(ch) for ch in charset], dtype=np.float32)
+    density = levels[ids]
+    weights = np.ones_like(density, dtype=np.float32)
+    for i in range(density.shape[0]):
+        grid = density[i]
+        dx = cv2.Sobel(grid, cv2.CV_32F, 1, 0, ksize=3)
+        dy = cv2.Sobel(grid, cv2.CV_32F, 0, 1, ksize=3)
+        mag = cv2.magnitude(dx, dy)
+        if float(mag.max()) <= 1e-6:
+            continue
+        threshold = max(float(np.quantile(mag, quantile)), 1e-6)
+        weights[i][(mag > 1e-6) & (mag >= threshold)] = boost
+    return weights / max(float(weights.mean()), 1e-6)
+
+
+def teacher_pipeline_options(options: dict[str, Any]) -> dict[str, Any]:
+    """Map teacher metadata to upstream pipeline Options fields.
+
+    Kept in one place so every option that changes the teacher targets is both
+    passed to the renderer and recorded in the cache fingerprint.
+    """
+    return {
+        "background": options.get("background", "light"),
+        "invert": options.get("invert", "auto"),
+        "focus": "off",
+        "keep_background": float(options.get("keep_background", 0.0)),
+        "local_contrast": float(options.get("local_contrast", 0.6)),
+        "edge_sensitivity": float(options.get("edge_sensitivity", 0.88)),
+        "edge_sigma": float(options.get("edge_sigma", 1.5)),
+        "min_edge_px": int(options.get("min_edge_px", 5)),
+        "min_stroke_match": float(options.get("min_stroke_match", 0.45)),
+        "fill": options.get("fill", "match"),
+        "tone_weight": float(options.get("tone_weight", 0.5)),
+        "strokes": bool(options.get("strokes", True)),
+        "coarse_sigma": float(options.get("coarse_sigma", 0.0)),
+        "fill_sigma": float(options.get("fill_sigma", 1.0)),
+    }
+
+
 def portrait_teacher_text(
     pil: Image.Image,
     *,
@@ -66,15 +117,7 @@ def portrait_teacher_text(
     from asciiart.pipeline import Converter, Options  # noqa: F401  (imported for callers)
 
     converter = Converter(device="cpu", matte=False, selector=False)
-    opt = Options(
-        cols=int(cols),
-        background=options.get("background", "light"),
-        invert=options.get("invert", "auto"),
-        focus="off",
-        local_contrast=float(options.get("local_contrast", 0.6)),
-        edge_sensitivity=float(options.get("edge_sensitivity", 0.88)),
-        fill=options.get("fill", "match"),
-    )
+    opt = Options(cols=int(cols), **teacher_pipeline_options(options))
     text = converter.text(pil, opt)
     if mask_info and options.get("fade_background", True):
         crop_hw, _, face_box = mask_info
@@ -292,6 +335,10 @@ def teacher_options_for(
     no_fade: bool = False,
     local_contrast: float | None = None,
     edge_sensitivity: float | None = None,
+    edge_sigma: float | None = None,
+    min_edge_px: int | None = None,
+    min_stroke_match: float | None = None,
+    tone_weight: float | None = None,
 ) -> dict[str, Any]:
     """Resolve teacher options from config plus CLI overrides.
 
@@ -305,10 +352,16 @@ def teacher_options_for(
         options["source_cols"] = int(source_cols)
     if no_fade:
         options["fade_background"] = False
-    if local_contrast is not None:
-        options["local_contrast"] = float(local_contrast)
-    if edge_sensitivity is not None:
-        options["edge_sensitivity"] = float(edge_sensitivity)
+    for key, value in (
+        ("local_contrast", local_contrast),
+        ("edge_sensitivity", edge_sensitivity),
+        ("edge_sigma", edge_sigma),
+        ("min_edge_px", min_edge_px),
+        ("min_stroke_match", min_stroke_match),
+        ("tone_weight", tone_weight),
+    ):
+        if value is not None:
+            options[key] = value
     return options
 
 
@@ -333,6 +386,10 @@ def finetune(
     teacher_no_fade: bool = False,
     teacher_local_contrast: float | None = None,
     teacher_edge_sensitivity: float | None = None,
+    teacher_edge_sigma: float | None = None,
+    teacher_min_edge_px: int | None = None,
+    teacher_min_stroke_match: float | None = None,
+    teacher_tone_weight: float | None = None,
     loss_weighting: str = "none",
 ) -> dict[str, Any]:
     import torch
@@ -354,6 +411,10 @@ def finetune(
         no_fade=teacher_no_fade,
         local_contrast=teacher_local_contrast,
         edge_sensitivity=teacher_edge_sensitivity,
+        edge_sigma=teacher_edge_sigma,
+        min_edge_px=teacher_min_edge_px,
+        min_stroke_match=teacher_min_stroke_match,
+        tone_weight=teacher_tone_weight,
     )
     from ..sources import SourceManifest
 
@@ -403,7 +464,8 @@ def finetune(
     )
 
     class_weights = None
-    if loss_weighting == "inverse_sqrt":
+    cell_weights = None
+    if loss_weighting in ("inverse_sqrt", "inverse_sqrt_edge"):
         # Plain cross-entropy over glyph ids is dominated by whichever glyph the
         # teacher uses most, so the network hedges with the marginal glyph and the
         # artwork blurs: tone goes up, edges go. Inverse-sqrt frequency keeps rare
@@ -418,7 +480,10 @@ def finetune(
             int((counts > 0).sum()), float(class_weights.min()), float(class_weights.max()),
             float(class_weights[counts.argmin()]),
         )
-    elif loss_weighting != "none":
+    if loss_weighting == "inverse_sqrt_edge":
+        cell_weights = torch.from_numpy(edge_cell_weights(train_data["ids"], charset))
+        log.info("edge-cell weighted loss: mean weight 1.0, edge cells x2.0")
+    elif loss_weighting not in ("none", "inverse_sqrt"):
         raise ValueError(f"unknown loss_weighting {loss_weighting!r}")
 
     optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=1e-4)
@@ -429,12 +494,23 @@ def finetune(
         ctx = torch.from_numpy(data["ctx"][indices].astype(np.float32) / 255.0)
         ids = torch.from_numpy(data["ids"][indices].astype(np.int64))
         cond = torch.full((len(indices),), model_mod.AsciiNet.cond_index("light", "auto", "auto"), dtype=torch.long)
+        cell_w = None
+        if cell_weights is not None:
+            cell_w = cell_weights[indices]
         if augment:
             flip = torch.rand(len(indices)) < 0.5
             x[flip] = torch.flip(x[flip], dims=[3])
             ctx[flip] = torch.flip(ctx[flip], dims=[3])
             ids[flip] = torch.flip(ids[flip], dims=[2])
-        return x, ctx, cond, ids
+            if cell_w is not None:
+                cell_w[flip] = torch.flip(cell_w[flip], dims=[2])
+        return x, ctx, cond, ids, cell_w
+
+    def loss_for(logits, ids, cell_w):
+        loss = F.cross_entropy(logits, ids, weight=class_weights, reduction="none")
+        if cell_w is not None:
+            return (loss * cell_w).mean()
+        return loss.mean()
 
     @torch.no_grad()
     def evaluate(data) -> dict[str, float]:
@@ -442,9 +518,9 @@ def finetune(
         total_loss, correct, total = 0.0, 0, 0
         for start in range(0, len(data["ids"]), batch_size):
             idx = np.arange(start, min(start + batch_size, len(data["ids"])))
-            x, ctx, cond, ids = make_batch(data, idx, augment=False)
+            x, ctx, cond, ids, cell_w = make_batch(data, idx, augment=False)
             logits, _, _ = model(x, ctx, cond)
-            loss = F.cross_entropy(logits, ids, weight=class_weights)
+            loss = loss_for(logits, ids, cell_w)
             total_loss += float(loss.detach()) * len(idx)
             correct += int((logits.argmax(1) == ids).sum())
             total += ids.numel()
@@ -456,9 +532,9 @@ def finetune(
     started = time.time()
     for step in range(1, steps + 1):
         idx = np.random.default_rng(seed + step).integers(0, len(train_data["ids"]), size=min(batch_size, len(train_data["ids"])))
-        x, ctx, cond, ids = make_batch(train_data, idx, augment=True)
+        x, ctx, cond, ids, cell_w = make_batch(train_data, idx, augment=True)
         logits, _, _ = model(x, ctx, cond)
-        loss = F.cross_entropy(logits, ids, weight=class_weights)
+        loss = loss_for(logits, ids, cell_w)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(trainable, 1.0)

@@ -132,6 +132,10 @@ def cmd_finetune(args) -> int:
         teacher_no_fade=args.teacher_no_fade,
         teacher_local_contrast=args.teacher_local_contrast,
         teacher_edge_sensitivity=args.teacher_edge_sensitivity,
+        teacher_edge_sigma=args.teacher_edge_sigma,
+        teacher_min_edge_px=args.teacher_min_edge_px,
+        teacher_min_stroke_match=args.teacher_min_stroke_match,
+        teacher_tone_weight=args.teacher_tone_weight,
         loss_weighting=args.loss_weighting,
         notes=args.notes,
     )
@@ -368,10 +372,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="disable the teacher background fade (keeps background edges)")
     p.add_argument("--teacher-local-contrast", type=float, default=None)
     p.add_argument("--teacher-edge-sensitivity", type=float, default=None)
+    p.add_argument("--teacher-edge-sigma", type=float, default=None)
+    p.add_argument("--teacher-min-edge-px", type=int, default=None)
+    p.add_argument("--teacher-min-stroke-match", type=float, default=None)
+    p.add_argument("--teacher-tone-weight", type=float, default=None)
     p.add_argument("--snapshot-every", type=int, default=0,
                    help="save intermediate checkpoints every N steps (for visual model selection)")
-    p.add_argument("--loss-weighting", choices=["none", "inverse_sqrt"], default="none",
-                   help="inverse_sqrt up-weights rare glyphs so edges survive the fine-tune")
+    p.add_argument("--loss-weighting", choices=["none", "inverse_sqrt", "inverse_sqrt_edge"], default="none",
+                   help="inverse_sqrt up-weights rare glyphs; inverse_sqrt_edge also up-weights contour cells")
     p.add_argument("--notes", default="")
     p.set_defaults(func=cmd_finetune)
 

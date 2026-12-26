@@ -87,6 +87,49 @@ def test_teacher_option_overrides_are_resolved():
     assert resolved["mode"] == "pipeline"
     assert teacher_options_for(Config())["fade_background"] is True
 
+    resolved = teacher_options_for(
+        Config(), edge_sigma=1.0, min_edge_px=3, min_stroke_match=0.3, tone_weight=0.7
+    )
+    assert resolved["edge_sigma"] == 1.0
+    assert resolved["min_edge_px"] == 3
+    assert resolved["min_stroke_match"] == 0.3
+    assert resolved["tone_weight"] == 0.7
+
+
+def test_teacher_pipeline_options_pass_through():
+    from asciigpt.asciinet.finetune import teacher_pipeline_options
+
+    opts = teacher_pipeline_options({
+        "edge_sigma": 1.0, "min_edge_px": 3, "min_stroke_match": 0.3,
+        "tone_weight": 0.7, "fade_background": False,
+    })
+    assert opts["edge_sigma"] == 1.0
+    assert opts["min_edge_px"] == 3
+    assert opts["min_stroke_match"] == 0.3
+    assert opts["tone_weight"] == 0.7
+    assert opts["focus"] == "off"
+    assert "fade_background" not in opts
+    defaults = teacher_pipeline_options({})
+    assert defaults["edge_sensitivity"] == 0.88
+    assert defaults["min_stroke_match"] == 0.45
+
+
+def test_edge_cell_weights_focus_contours():
+    import numpy as np
+    from asciigpt.asciinet.finetune import edge_cell_weights
+
+    charset = " .:-=+*#%@"
+    rows, cols = 12, 12
+    ids = np.zeros((2, rows, cols), dtype=np.int16)
+    ids[:, :, 6:] = len(charset) - 1  # a hard vertical density step
+    ids[1, :, :] = 0  # flat grid has no edges
+    weights = edge_cell_weights(ids, charset)
+    assert weights.shape == ids.shape
+    assert abs(float(weights.mean()) - 1.0) < 1e-5
+    assert weights[0].max() > weights[0].min()
+    assert float(weights[0][:, 5:7].mean()) > float(weights[0][:, :3].mean())
+    assert float(np.ptp(weights[1])) < 1e-6
+
 
 def test_finetune_cli_parses_teacher_overrides():
     from asciigpt.cli import build_parser
@@ -94,11 +137,17 @@ def test_finetune_cli_parses_teacher_overrides():
     args = build_parser().parse_args([
         "finetune", "--teacher-no-fade", "--teacher-local-contrast", "0.8",
         "--teacher-edge-sensitivity", "1.0", "--teacher-mode", "pipeline",
+        "--teacher-edge-sigma", "1.0", "--teacher-min-edge-px", "3",
+        "--teacher-min-stroke-match", "0.3", "--teacher-tone-weight", "0.7",
     ])
     assert args.teacher_no_fade is True
     assert args.teacher_local_contrast == 0.8
     assert args.teacher_edge_sensitivity == 1.0
     assert args.teacher_mode == "pipeline"
+    assert args.teacher_edge_sigma == 1.0
+    assert args.teacher_min_edge_px == 3
+    assert args.teacher_min_stroke_match == 0.3
+    assert args.teacher_tone_weight == 0.7
 
 
 def test_teacher_mode_overrides_reach_the_cache_fingerprint(tmp_path):
