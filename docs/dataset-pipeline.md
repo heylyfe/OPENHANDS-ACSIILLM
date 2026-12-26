@@ -254,13 +254,53 @@ python -m asciigpt benchmark --cols 128
 - **BLIP captions are weak.** They describe the dominant subject in a short phrase, not composition or lighting. Rows captioned by BLIP are flagged for review and are not treated as curated data.
 - **Composite scores are heuristic.** Face IoU uses the brightest ASCII region as a proxy for the face, which fails on dark portraits and on subjects with bright clothing. Use them to sort the review queue.
 - **Licences are recorded, not enforced.** `research_only` rows (SVE, CC BY-NC) must not be redistributed. `export` keeps the licence on every row and lists them in the dataset card.
-- **Fine-tuning set is small.** 29 portraits, 23 used for training, 6 held out. A measurable improvement on 6 images is suggestive, not conclusive.
+- **The fine-tuning set is small and the held-out set smaller.** 43 curated portraits, 34 for training, 9 held out. Nine images cannot resolve a +0.02 composite delta: the bootstrap CI for the best run was ±0.027 around a +0.0205 mean. More held-out portraits are the cheapest way to make the acceptance test conclusive.
 - **The teacher is the released model.** The portrait fine-tune learns to imitate a background-faded AsciiNet render, so it cannot exceed what that teacher can express; it only learns to spend glyphs on the face instead of the background.
 - **Released AsciiNet is weak at tone.** On the four object sources its tone correlation with the photo ranged from -0.16 to 0.40 and two of four failed the quality gate. That is why shading goes to Grainrad and objects are the smallest category.
 - **Validation must not share a cache with training.** An earlier fine-tune run reused one teacher cache for both splits, so the reported validation accuracy was measured on training images. Caches are now per split and the run refuses to start if the two id sets overlap.
 - **CPU only.** Everything runs on CPU; the fine-tune takes about 12 minutes for 200 steps at 128 columns.
 
-## 9. Extending the pipeline
+## 9. Generating more training data
+
+Work in this order. Each step is resumable, so a batch can be stopped and picked up later.
+
+```sh
+# 1. Grow the source pool for one category (licence is checked during fetch)
+python scripts/fetch_sources.py configs/sources/portraits.json
+python scripts/fetch_sources.py configs/sources/objects.json
+python scripts/import_lineart.py data/human_lineart
+
+# 2. Caption anything new (BLIP is local; hand-curated captions are better)
+python -m asciigpt caption --category general_object
+
+# 3. Render, a batch at a time, then validate
+python -m asciigpt generate --category general_object --limit 50
+python -m asciigpt validate
+
+# 4. Look at the review page before trusting the numbers
+python -m asciigpt review
+python -m asciigpt review --merge decisions.json
+
+# 5. Export when the batch looks right
+python -m asciigpt export
+```
+
+Practical notes:
+
+- **One category at a time.** Categories have different converters, crops and thresholds;
+  mixing them makes a bad batch harder to spot.
+- **Batch size ~50, not 500.** Every batch gets inspected. A batch that needs more than a
+  handful of manual rejects means the converter, crop or threshold is wrong — fix that
+  before generating more.
+- **Faces stay gated.** The portrait fine-tune has not cleared its acceptance rule, so do
+  not bulk-generate faces with the fine-tuned checkpoint. Faces from the released model are
+  fine at small scale; the category is a config line away from switching.
+- **Watch the rejection reasons, not just the count.** A jump in `tone_mismatch` usually
+  means a crop change; a jump in `duplicate` means the source pool is too narrow.
+- **Keep the held-out portraits out.** `data/state/held_out.json` lists the nine portraits
+  used for the fine-tune benchmark; dataset rows must not come from them.
+
+## 10. Extending the pipeline
 
 - **New category**: add a category block in `configs/pipeline.yaml`, an `id_prefixes` entry, and register sources with that category in the manifest. If it needs a new converter, implement it in `asciigpt/converters/` and register the type in `registry.py`.
 - **Real Grainrad**: save a few of its exports next to their source images and run `python -m asciigpt verify-grainrad --samples <dir>`; if agreement is high, switch the `grainrad` converter's `backend` to the external command.
