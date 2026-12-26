@@ -1,0 +1,169 @@
+"""Evaluation helpers for ASCII-GPT on image+caption and text/style rows."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import torch
+
+from .asciigpt_model import AsciiGPT, decode_grid, encode_caption, grid_to_text, resample_ascii_to_grid
+from .train_gpt import _prepare_image
+
+
+def grid_metrics(generated_lines: list[str], target_lines: list[str]) -> dict[str, float]:
+    """Cell-level scores between one generated ASCII grid and its target grid."""
+    if len(generated_lines) != len(target_lines):
+        raise ValueError("generated and target grids have different row counts")
+    total = 0
+    matches = 0
+    target_ink = 0
+    target_ink_matches = 0
+    generated_ink = 0
+    both_ink = 0
+    target_blank = 0
+    target_blank_matches = 0
+    for gen_row, target_row in zip(generated_lines, target_lines):
+        if len(gen_row) != len(target_row):
+            raise ValueError("generated and target rows have different widths")
+        for gen_ch, target_ch in zip(gen_row, target_row):
+            total += 1
+            match = gen_ch == target_ch
+            matches += int(match)
+            target_is_ink = target_ch != " "
+            gen_is_ink = gen_ch != " "
+            if target_is_ink:
+                target_ink += 1
+                target_ink_matches += int(match)
+                if gen_is_ink:
+                    both_ink += 1
+            if gen_is_ink:
+                generated_ink += 1
+            if not target_is_ink:
+                target_blank += 1
+                target_blank_matches += int(not gen_is_ink)
+    precision = both_ink / generated_ink if generated_ink else 0.0
+    recall = both_ink / target_ink if target_ink else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
+    return {
+        "char_acc": matches / total if total else 0.0,
+        "ink_acc": target_ink_matches / target_ink if target_ink else 0.0,
+        "ink_f1": f1,
+        "blank_acc": target_blank_matches / target_blank if target_blank else 0.0,
+        "target_ink_cells": float(target_ink),
+        "generated_ink_cells": float(generated_ink),
+    }
+
+
+def aggregate_metrics(per_sample: list[dict[str, float]]) -> dict[str, float]:
+    """Mean of each metric across samples."""
+    if not per_sample:
+        return {}
+    keys = [key for key in per_sample[0] if isinstance(per_sample[0][key], (int, float))]
+    return {
+        key: float(np.mean([float(sample.get(key, 0.0)) for sample in per_sample]))
+        for key in keys
+    }
+
+
+@torch.no_grad()
+def evaluate_model_on_rows(
+    model: AsciiGPT,
+    vocab: dict[str, int],
+    rows: list[dict[str, Any]],
+    *,
+    style_vocab: dict[str, int] | None = None,
+    batch_size: int = 4,
+    decode_mode: str = "sample",
+    temperature: float | None = 0.9,
+    top_k: int | None = 20,
+    seed: int = 1337,
+    include_text: bool = False,
+) -> dict[str, Any]:
+    """Generate ASCII grids for rows and score them against target_text.
+
+    Each row needs ``id``, ``caption`` and ``target_text`` (raw ASCII artwork);
+    image+caption rows also need ``image_path``. text/style rows use a
+    ``style`` tag (default ``line_art``) with ``style_vocab``.
+    """
+    model.eval()
+    config = model.config
+    caption_max_len = config.caption_max_len
+    captions = torch.tensor(
+        [encode_caption(str(row.get("caption") or ""), vocab, caption_max_len) for row in rows],
+        dtype=torch.long,
+    )
+    images: torch.Tensor | None = None
+    styles: torch.Tensor | None = None
+    if config.conditioning == "image_caption":
+        missing = [row.get("id") for row in rows if not row.get("image_path")]
+        if missing:
+            raise ValueError(f"image_caption rows need image_path: {missing[:3]}")
+        images = torch.stack(
+            [_prepare_image(str(row["image_path"]), config.grid_cols, config.grid_rows) for row in rows]
+        )
+    else:
+        style_map = style_vocab or config_style_vocab_from_rows(rows)
+        default_style = next(iter(style_map), "line_art")
+        style_ids = []
+        for row in rows:
+            tag = str(row.get("style") or default_style)
+            if tag not in style_map:
+                raise ValueError(f"style tag {tag!r} missing from style_vocab")
+            style_ids.append(style_map[tag])
+        styles = torch.tensor(style_ids, dtype=torch.long)
+
+    generator = torch.Generator().manual_seed(seed)
+    per_sample: list[dict[str, Any]] = []
+    for start in range(0, len(rows), max(1, batch_size)):
+        batch_rows = rows[start : start + batch_size]
+        batch_indices = list(range(start, start + len(batch_rows)))
+        if config.conditioning == "image_caption":
+            assert images is not None
+            generated = model.generate(
+                images[batch_indices],
+                captions[batch_indices],
+                temperature=temperature,
+                top_k=top_k,
+                generator=generator,
+                decode_mode=decode_mode,
+            )
+        else:
+            assert styles is not None
+            generated = model.generate(
+                None,
+                captions[batch_indices],
+                style_ids=styles[batch_indices],
+                temperature=temperature,
+                top_k=top_k,
+                generator=generator,
+                decode_mode=decode_mode,
+            )
+        for position, row in enumerate(batch_rows):
+            generated_lines = decode_grid(generated[position], config.grid_rows, config.grid_cols)
+            target_lines = resample_ascii_to_grid(
+                str(row.get("target_text") or ""), config.grid_rows, config.grid_cols
+            )
+            metrics = grid_metrics(generated_lines, target_lines)
+            entry: dict[str, Any] = {
+                "id": str(row.get("id")),
+                "category": row.get("category"),
+                **metrics,
+            }
+            if include_text:
+                entry["generated_text"] = grid_to_text(generated_lines)
+                entry["target_text"] = grid_to_text(target_lines)
+            per_sample.append(entry)
+    return {
+        "metrics": aggregate_metrics(per_sample),
+        "per_sample": per_sample,
+        "decode_mode": decode_mode,
+        "temperature": temperature,
+        "top_k": top_k,
+        "seed": seed,
+    }
+
+
+def config_style_vocab_from_rows(rows: list[dict[str, Any]]) -> dict[str, int]:
+    tags = sorted({str(row.get("style") or "line_art") for row in rows})
+    return {tag: index for index, tag in enumerate(tags)}
