@@ -248,13 +248,39 @@ def text_grid(text: str) -> tuple[list[str], int, int]:
 
 
 @lru_cache(maxsize=1)
-def _density_lookup() -> dict[str, float]:
+def _documented_lookup() -> dict[str, float]:
+    """Glyphs with an explicit density: converter ramps and edge glyphs."""
     lookup: dict[str, float] = {}
     for ramp in RAMPS.values():
         for i, ch in enumerate(ramp):
             lookup.setdefault(ch, i / max(1, len(ramp) - 1))
     lookup.update(EDGE_DENSITY)
     lookup["\t"] = 0.0
+    return lookup
+
+
+def _fallback_density(ch: str) -> float:
+    """Rough ink coverage for printable ASCII outside the converter ramps.
+
+    Human line art uses letters, digits and punctuation. Treating those as zero
+    ink made every letter-heavy drawing hash to the same empty layout, so the
+    near-duplicate check rejected distinct artworks. Generated converters never
+    emit these glyphs, so their metrics do not change.
+    """
+    if ch.isupper():
+        return 0.45
+    if ch.islower():
+        return 0.32
+    if ch.isdigit():
+        return 0.5
+    return 0.25
+
+
+@lru_cache(maxsize=1)
+def _density_lookup() -> dict[str, float]:
+    lookup = dict(_documented_lookup())
+    for code in range(0x20, 0x7F):
+        lookup.setdefault(chr(code), _fallback_density(chr(code)))
     return lookup
 
 
@@ -266,7 +292,9 @@ def char_density(ch: str, charset: str | None = None) -> float:
 
 
 def unknown_chars(text: str, allowed_extra: str = "") -> list[str]:
-    lookup = _density_lookup()
+    # Strict on purpose: generated converters may only emit ramps and edge glyphs.
+    # Categories that accept free-form ASCII (line art) pass it via allowed_extra.
+    lookup = _documented_lookup()
     allowed = set(lookup) | set(allowed_extra)
     return sorted({ch for ch in text if ch not in allowed and ch not in "\n"})
 

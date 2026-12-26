@@ -48,10 +48,14 @@ def ascii_signature(text: str, polarity: str = "dark_on_light", size: int = 8) -
     density grid instead: two artworks only collide when their ink is laid out
     the same way. Quantising into four density levels rather than thresholding
     the mean keeps uniformly dense grids distinguishable.
+
+    The signature always hashes ink density as-is. Inverting it for
+    light_on_dark art turned sparse line drawings into an almost solid bright
+    grid, so every one of them hashed to the same all-max signature and was
+    rejected as a near duplicate of the first drawing. Polarity is still
+    accepted for call compatibility.
     """
     grid, _ = ink_grid(text)
-    if polarity == "light_on_dark":
-        grid = 1.0 - grid
     small = cv2.resize(grid.astype(np.float32), (size, size), interpolation=cv2.INTER_AREA)
     peak = float(small.max())
     if peak > 0:
@@ -211,7 +215,12 @@ class Validator:
         if requested_cols and abs(width - requested_cols) > tolerance:
             findings.append(Finding("dimension_mismatch", f"requested {requested_cols} cols, produced {width}"))
         unicode_ok = example.rendering_mode in {"unicode_blocks", "unicode_art"}
-        unknown = unknown_chars(text)
+        # Human line art uses the whole printable ASCII range, not only the
+        # density ramps the generated converters emit. Flagging letters as
+        # "characters with no density mapping" rejected most imported artwork.
+        printable_ok = example.category == "line_art" or example.rendering_mode == "line_art"
+        allowed_extra = "".join(chr(c) for c in range(0x20, 0x7F)) if printable_ok else ""
+        unknown = unknown_chars(text, allowed_extra=allowed_extra)
         non_ascii = sorted({ch for ch in text if ord(ch) > 126 or (ord(ch) < 32 and ch not in "\n\t")})
         if unknown:
             findings.append(Finding("invalid_characters", f"characters with no density mapping {unknown[:8]}"))
